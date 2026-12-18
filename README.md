@@ -2,245 +2,253 @@
 
 # iSOV
 
-**把原始表达、核染色和细胞边界叠在一起，一眼看出细胞分割对不对。**
+**See raw expression, nuclear stain and cell outlines together, and tell at a glance whether the segmentation is right.**
 
-Stereo-seq、Visium HD、百创 S3000、Xenium，同一种文件，同一个界面。<br>
-上亿条记录，笔记本上毫秒级打开。
+Stereo-seq, Visium HD, BMK S3000 and Xenium: one file format, one viewer.<br>
+Hundreds of millions of records, open in milliseconds on a laptop.
 
-[下载](https://github.com/xuzhougeng/isov/releases/latest) ·
-[两分钟上手](#两分钟上手) ·
-[给 agent 用](#给-agent-用) ·
-[格式规范](docs/FORMAT.md) ·
-[English](README.en.md)
+[Download](https://github.com/xuzhougeng/isov/releases/latest) ·
+[Get started](#get-started-in-two-minutes) ·
+[For agents](#for-agents) ·
+[Docs](docs/index.html) ·
+[中文](README.zh-CN.md)
 
 ![macOS](https://img.shields.io/badge/macOS-12%2B%20Apple%20silicon-1F5FBF)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-1F5FBF)
 ![Rust](https://img.shields.io/badge/Rust-1.92%2B-B7410E)
-![HDF5](https://img.shields.io/badge/format-标准%20HDF5-2EA44F)
+![HDF5](https://img.shields.io/badge/format-standard%20HDF5-2EA44F)
 
-<img src="docs/images/zoom.webp" width="760" alt="从大范围一路放大到一个没有边界的 T 细胞">
+<img src="docs/images/zoom.webp" width="760" alt="Zooming from a wide field into a T cell that has no outline">
 
-<sub>粉色是 T 细胞标记 CD3D + CD3E + TRAC，绿色是 EPCAM，白线是细胞边界。停下来的地方有一个 T 细胞，却没有边界。<br>本页图片都是软件的实际输出，数据是模拟的。</sub>
+<sub>Pink: T cell markers CD3D + CD3E + TRAC. Green: EPCAM. White: cell outlines. The zoom stops at a T cell that has no outline.<br>Every image on this page is real output of the software, drawn from simulated data.</sub>
 
 </div>
 
-## 分割错了，后面全错
+## When segmentation is wrong, so is everything after it
 
-分割决定每条转录本属于哪个细胞。漏掉一个 T 细胞，它的 CD3D 就会丢失，或者算到旁边的上皮细胞头上，
-之后的聚类、注释、差异分析都会跟着错，而且只看表达矩阵很难发现。
+Segmentation decides which cell each transcript belongs to. Miss one T cell, and its CD3D is lost or credited to the
+epithelial cell next door. Clustering, annotation and differential expression inherit the error, and it is
+hard to notice from the expression matrix alone.
 
-在原始信号上却往往一眼就能看见：
+In the raw signal, you can often see it at once:
 
-![四种平台上的同一处漏检，以及正确、吞并、合并、偏移四种分割结果](docs/paper/figures/figure2.png)
+![The same missed cell on four platforms, then correct, absorbed, merged and shifted outlines](docs/paper/figures/figure2.png)
 
-<sub>上排：同一处漏掉的 T 细胞，在四个平台上的样子。下排：分割正确、T 细胞被邻居吞并、两个细胞被合并、边界整体偏移 5 µm。</sub>
+<sub>Top: the same missed T cell as measured by four platforms. Bottom: correct outlines, a T cell absorbed by its neighbour, two cells merged, all outlines shifted by 5 µm.</sub>
 
-iSOV 只做这一件事：把证据快速、如实地摆在一起，由你来判断。
+iSOV does this one thing. It puts the evidence side by side, quickly and faithfully, and leaves the judgement to you.
 
-## 为什么用它
+## Why iSOV
 
-- **不用等。** 3 亿条记录的芯片，打开文件 3 ms，连续缩放 60 帧/秒。
-- **不挑电脑。** 数据留在磁盘上，只读当前视野。导入 9.6 亿条记录，内存峰值 0.62 GB。
-- **不挑平台。** 导入一次，得到一个 `.isov` 文件，之后的操作完全一样。
-- **不用写代码。** 下载、打开、把文件拖进窗口。不需要 Python 或 Conda。
-- **如实显示。** 2 µm 的方格就画成 2 µm 的方格；合并显示时，屏幕上会写明。
-- **不锁数据。** `.isov` 是标准 HDF5，用 `h5py` 就能读，[规范](docs/FORMAT.md)里有现成代码。
+- **No waiting.** A chip with 300 million records opens in 3 ms and zooms at 60 frames per second.
+- **No workstation.** Data stays on disk and only the current view is read. Importing 958 million records peaks at 0.62 GB of memory.
+- **Any platform.** Import once into one `.isov` file. Everything after that works the same way.
+- **No code.** Download, open, drop your file into the window. No Python, no Conda.
+- **Honest display.** A 2 µm square is drawn as a 2 µm square. When spots are merged for display, the screen says so.
+- **No lock-in.** `.isov` is standard HDF5. Read it with `h5py`; the [specification](docs/index.html#format) includes working code.
 
-## 两分钟上手
+## Get started in two minutes
 
-**1. 安装。** 从 [Releases](https://github.com/xuzhougeng/isov/releases/latest) 下载：
+**1. Install.** Download from [Releases](https://github.com/xuzhougeng/isov/releases/latest):
 
-| 系统 | 文件 | 怎么装 |
+| System | File | How to install |
 |---|---|---|
-| macOS 12 及以上，Apple 芯片 | `iSOV-<版本>-macos-arm64.dmg` | 打开后把 iSOV 拖进“应用程序” |
-| Windows 10 / 11，64 位 | `iSOV-<版本>-windows-x64.zip` | 解压整个文件夹，双击 `isov-viewer.exe` |
+| macOS 12 or later, Apple silicon | `iSOV-<version>-macos-arm64.dmg` | Open it and drag iSOV to Applications |
+| Windows 10 / 11, 64-bit | `iSOV-<version>-windows-x64.zip` | Extract the whole folder and double-click `isov-viewer.exe` |
 
 <details>
-<summary><b>第一次打开被系统拦住？</b></summary>
+<summary><b>Blocked by the system on first launch?</b></summary>
 
-安装包还没有代码签名，需要手动放行一次：
+The packages are not code-signed yet, so you have to allow the app once:
 
-- macOS：在访达里右键点“打开”；macOS 15 及以后，到“系统设置 → 隐私与安全性”里点“仍要打开”。
-- Windows：点“更多信息”，再点“仍要运行”。
+- macOS: right-click the app in Finder and choose Open. On macOS 15 or later, go to System Settings → Privacy & Security and click Open Anyway.
+- Windows: choose More info, then Run anyway.
 
 </details>
 
-**2. 导入。** 把原始数据拖进窗口，平台会自动识别。每份数据只需导入一次。
+**2. Import.** Drop your raw data into the window. The platform is recognised automatically, and you import each dataset only once.
 
-**3. 看。** 输入几个标记基因，放大，找那些聚成一团却没有边界的点。
+**3. Look.** Type a few marker genes, zoom in, and look for tight clusters of signal with no outline around them.
 
-<img src="docs/images/missed.zh.png" alt="iSOV 界面：三团 T 细胞信号都没有细胞边界">
+<img src="docs/images/missed.en.png" alt="The iSOV viewer: three clusters of T cell signal, none of them with an outline">
 
-界面有中文和英文，默认跟随系统语言，可以在窗口上方随时切换。
+The interface is in English or Chinese. It follows your system language, and you can switch it at the top of the window.
 
 > [!NOTE]
-> 标记组、细胞 metadata 着色、旋转、多套边界切换和自选颜色是 v0.1.0 之后加入的，现有安装包里还没有，需要[从源码构建](#从源码构建)。
+> Marker sets, coloring by cell metadata, rotation, switching between several segmentations, custom colors, hiding a gene and switching the language in the window were added after v0.1.0. They are not in the current packages yet; [build from source](#build-from-source) to use them.
 
 <details>
-<summary><b>手边没有数据？生成一份模拟数据试试</b></summary>
+<summary><b>No data at hand? Generate a simulated sample</b></summary>
 
-需要 [uv](https://docs.astral.sh/uv/) 和本仓库的源码。会在 `demo-data` 里生成四个平台的原始文件：
+You need [uv](https://docs.astral.sh/uv/) and a checkout of this repository. This writes raw files of all four platforms to `demo-data`:
 
 ```bash
 uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop/make.py demo-data
 ```
 
-然后把 `demo-data/stereo.gem.gz` 拖进窗口，染色图选 `ssdna.tif`，细胞边界选 `mask.tif`。
+Then drop `demo-data/stereo.gem.gz` into the window, and choose `ssdna.tif` as the stain and `mask.tif` as the cell boundaries.
 
 </details>
 
-## 支持的数据
+## Supported data
 
-| 平台 | 选择什么 | 需要知道的 |
+| Platform | What to choose | Good to know |
 |---|---|---|
-| **Stereo-seq** | `.gem` / `.gem.gz` / `.gef` | 有 cellbin GEF 时可作为边界导入 |
-| **Visium HD** | Space Ranger 输出文件夹 | 使用 2 µm 方格；H&E 配准自动读取 |
-| **百创 S3000** | `matrix.mtx` + `barcodes_pos` 所在文件夹 | 按相邻点间距 3.5 µm 换算，可修改 |
-| **Xenium 等** | 输出文件夹，或含 gene、x、y 的 csv / parquet | QV < 20 的转录本会被去掉 |
+| **Stereo-seq** | `.gem` / `.gem.gz` / `.gef` | A cellbin GEF can be imported as cell boundaries |
+| **Visium HD** | The Space Ranger output folder | Uses the 2 µm squares; H&E registration is read automatically |
+| **BMK S3000** | The folder with `matrix.mtx` and `barcodes_pos` | Scaled by a spot distance of 3.5 µm, which you can change |
+| **Xenium and others** | The output folder, or a csv / parquet with gene, x, y | Transcripts with QV < 20 are removed |
 
-| 图层 | 格式 |
+| Layer | Formats |
 |---|---|
-| 染色图 | TIFF（第一页）、PNG、JPEG。不支持 JPEG2000 压缩的 TIFF，需要先另存为其他压缩方式 |
-| 细胞边界 | 标签或二值 mask、GeoJSON、cellbin GEF、顶点表，可以同时放几套。Cellpose、StarDist 等导出的 TIFF 或 PNG 标签图可以直接用 |
-| 细胞 metadata | csv、tsv（可 gzip）、parquet，每行一个细胞。scanpy 的 `adata.obs.to_csv("obs.csv")` 可以直接用 |
+| Stain image | TIFF (first page), PNG, JPEG. TIFF with JPEG 2000 compression is not supported; save it with another compression first |
+| Cell boundaries | Label or binary mask, GeoJSON, cellbin GEF, vertex table; a file can hold several sets. Label TIFFs or PNGs exported from Cellpose, StarDist and similar tools work directly |
+| Cell metadata | csv, tsv (optionally gzipped) or parquet, one row per cell. `adata.obs.to_csv("obs.csv")` from scanpy works directly |
 
-## 能做什么
+## What you can do
 
-<img src="docs/images/types.zh.png" alt="按细胞类型着色，并把切片旋转 18°">
+<img src="docs/images/types.en.png" alt="Cells colored by type, with the slide rotated by 18°">
 
-**细胞 metadata 着色。** 导入细胞类型、聚类或总 UMI，选一列给细胞上色。点图例可以隐藏某一类；
-连续数值的颜色范围取 2%–98% 分位。整数列会自动判断是聚类编号还是计数，判断错了可以用“按分类显示”切换。
-细胞用 `cell_id` 列对应，没有时用 `barcode` 或没有列名的行名列。
+**Color cells by metadata.** Import cell types, clusters or total UMIs and pick a column. Click a legend entry to hide
+that class. Continuous values are scaled between the 2nd and 98th percentiles. Whether an integer column holds cluster
+numbers or counts is detected automatically, and you can switch it if the guess is wrong. Cells are matched by a
+`cell_id` column, or else by `barcode` or an unnamed index column.
 
-**几种分割换着看。** 平台自带的、Cellpose 的、StarDist 的边界可以放进同一个文件，导入时各起一个名字，
-之后在左侧勾选，就能在同一位置切换。每套可以选自己的颜色，画成轮廓、填充（mask）或两者都画，各有透明度。
-只填充时，挨在一起的细胞会连成一片，要看清分界请同时打开轮廓。
+**Switch between segmentations.** Boundaries from the platform, Cellpose and StarDist can live in one file. Name each
+one when you import it, then tick a name on the left to switch while staying at the same place. Each has its own color and
+can be drawn as a contour, a filled mask, or both, each with its own opacity. Touching cells merge in a plain mask;
+turn on the contour as well to see where they meet.
 
-**暂时不看某个基因。** 点基因或标记组前的眼睛按钮，或点它的名称，就会从画面上隐藏；再点恢复，颜色和基因都还在。
+**Hide a gene for a moment.** Click the eye next to a gene or marker set, or click its name, to take it off the view.
+Click again to bring it back with the same color and genes.
 
-**自选颜色。** 点基因或边界旁的圆点，从调色板选，或输入颜色代码（如 `#FF8800`）。
-颜色和显示方式只在这次打开期间有效，不写进文件。
+**Choose colors.** Click the dot next to a gene or a set of boundaries, then pick from the palette or type a color code
+such as `#FF8800`. Colors and drawing style last until you close the file and are not saved in it.
 
-**标记组。** 单个基因太稀疏时，把几个 marker 合成一个颜色，同一位置的 UMI 相加。
-点“新建标记组…”，或在基因框里输入 `小胶质细胞: Csf1r, Cx3cr1, Tmem119`。标记组只在这次打开期间有效，不写进文件。
+**Marker sets.** When single genes are too sparse, combine several markers into one color; UMIs at the same position
+are added up. Click "New marker set…", or type `Microglia: Csf1r, Cx3cr1, Tmem119` into the gene box. Marker sets last
+until you close the file and are not saved in it.
 
-**旋转切片。** 转到你习惯的方向。只影响显示，坐标始终是文件里的微米。
+**Rotate the slide** to the orientation you are used to. Only the display changes; coordinates stay those of the file, in micrometers.
 
-**分清“没测到”和“没有捕获点”。** 指针移到空白处就会说明（Visium HD、百创；其他平台没有捕获点清单）。
+**Tell "nothing detected" from "no capture spot".** Point at an empty area to find out (Visium HD and BMK S3000; other platforms provide no list of capture spots).
 
-| 操作 | 方式 |
+| Action | How |
 |---|---|
-| 移动 | 拖动，或触控板双指滑动 |
-| 缩放 | 滚轮、双指捏合、双击、`+` `-` |
-| 回到全片 | `F` |
-| 旋转 | 左上角输入角度，按住 `Shift` 拖动，或触控板双指旋转 |
-| 临时隐藏边界和着色 | 按住 `空格` |
-| 查看细胞编号 | 指针移到细胞上 |
+| Move | Drag, or two-finger scroll on a trackpad |
+| Zoom | Mouse wheel, pinch, double-click, `+` `-` |
+| Whole slide | `F` |
+| Rotate | Enter an angle at the top left, `Shift`-drag, or rotate with two fingers |
+| Hide boundaries and colors for a moment | Hold `Space` |
+| See a cell's identifier | Point at the cell |
 
-基因名可以用逗号分隔，一次粘贴多个。
+Gene names can be pasted several at a time, separated by commas.
 
-## 给 agent 用
+## For agents
 
-命令行工具 `isov` 和界面读同一个文件。每个命令在标准输出给出一个 JSON，从不交互提问；
-出错时给出稳定的 `code` 和说明怎么改的 `hint`。完整约定见 `isov --help`。
+The command-line tool `isov` reads the same file as the viewer. Every command prints one JSON object and never asks
+questions. Errors carry a stable `code` and a `hint` that says how to fix them. See `isov --help` for the full contract.
 
 ```bash
-# 这是什么数据？直接给出可执行的导入命令
+# What is this data? The answer includes a ready-to-run import command
 isov info raw_data/
 
-# 导入，同时带上染色图、边界和细胞 metadata
+# Import, with stain, boundaries and cell metadata
 isov import raw_data/ -o s.isov --image dapi.tif --cells mask.tif --metadata obs.csv
 
-# 把任意位置画成 PNG
+# Draw any place as a PNG
 isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200,3100 --size 80 -o roi.png
 
-# 加入几种软件的分割结果，各起一个名字；再挑一套，指定颜色和画法
+# Add the results of several programs under their own names, then draw one of them in a chosen color and style
 isov add s.isov --cells Cellpose=run1/mask.tif --cells StarDist=run2/mask.tif
 isov render s.isov --genes CD3D --colors '#FF8800' --cells StarDist --cells-style both --cells-color '#FFFF00' -o stardist.png
 ```
 
-让 agent 找出可疑位置，再把同一处交给人判断：
+Let an agent find suspicious places, then hand the same place to a person:
 
 ```bash
 isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
 ```
 
-还有 `query`（表达记录）、`cells`（轮廓和 metadata）、`genes`（查基因名）、`add`（追加图层）。
-界面接受同样的 `--markers`、`--colors`、`--cells`、`--cells-style` 和 `--cells-color`，另有 `--color-by 列名` 和 `--rotate 角度`；`isov render` 暂时不画 metadata 着色，也不旋转。
+There are also `query` (expression records), `cells` (outlines and metadata), `genes` (find gene names) and `add` (add layers).
+The viewer takes the same `--markers`, `--colors`, `--cells`, `--cells-style` and `--cells-color`, plus `--color-by COLUMN` and `--rotate DEGREES`. `isov render` does not draw metadata colors or rotate yet.
 
-Windows 的 zip 里带有 `isov.exe`；macOS 的安装镜像里没有 `isov`，需要从源码构建。
+The Windows zip includes `isov.exe`. The macOS disk image does not include `isov`; build it from source.
 
-## 性能
+## Performance
 
-模拟的 1 cm² Stereo-seq 芯片，20000 × 20000 个点，25000 个基因。Apple M6，24 GB 内存，文件已在系统缓存里。
+A simulated 1 cm² Stereo-seq chip with 20,000 × 20,000 spots and 25,000 genes, on an Apple M6 with 24 GB of memory. Files were in the system cache.
 
-| | 3.03 亿条记录 | 9.58 亿条记录 |
+| | 303 million records | 958 million records |
 |---|---:|---:|
-| 导入表达：时间 / 峰值内存 | 11 秒 / 0.60 GB | 35 秒 / 0.62 GB |
-| 文件大小：GEF → iSOV | 1.10 → 0.70 GB | 3.25 → 1.83 GB |
-| 打开文件 | **3 ms** | **3 ms** |
-| 读一个普通基因的全片（中位） | **0.3 ms** | **0.3 ms** |
-| 读最高表达基因的全片（最慢） | 44 ms | 59 ms |
+| Import expression: time / peak memory | 11 s / 0.60 GB | 35 s / 0.62 GB |
+| File size: GEF → iSOV | 1.10 → 0.70 GB | 3.25 → 1.83 GB |
+| Open a file | **3 ms** | **3 ms** |
+| Read a typical gene, whole slide (median) | **0.3 ms** | **0.3 ms** |
+| Read the most abundant gene, whole slide (slowest) | 44 ms | 59 ms |
 
-再加上 100 万个细胞和 20000 × 20000 的染色图，界面启动后约 0.1 秒显示完整画面，占用约 0.2 GB 内存。
-连续平移和缩放保持 60 帧/秒（屏幕刷新率），没有掉帧。
+With one million cells and a 20,000 × 20,000 stain image on top of the 303 million records, the viewer shows its first
+complete view about 0.1 s after start-up and uses about 0.2 GB of memory. Panning and zooming hold 60 frames per second,
+the refresh rate of the display, with no dropped frames.
 
-这些数字来自**模拟数据**，还没有在真实芯片上测过。测量脚本在 [`tests/bench`](tests/bench)，原始结果在 [`docs/paper/data`](docs/paper/data)。
+These numbers come from **simulated data**; real chips have not been measured yet. The scripts are in [`tests/bench`](tests/bench) and the raw results in [`docs/paper/data`](docs/paper/data).
 
-## 怎么做到的
+## How it works
 
 ```mermaid
 flowchart LR
   A[Stereo-seq] --> I
   B[Visium HD] --> I
-  C[百创 S3000] --> I
-  D[Xenium 等] --> I
-  E[染色图 · 边界 · metadata] --> I
-  I([导入一次]) --> F[(一个 .isov 文件<br/>标准 HDF5)]
-  F -->|只读当前视野| G[iSOV 界面<br/>人来判断]
-  F -->|JSON| H[isov 命令行<br/>脚本和 agent]
+  C[BMK S3000] --> I
+  D[Xenium and others] --> I
+  E[Stain · boundaries · metadata] --> I
+  I([Import once]) --> F[(One .isov file<br/>standard HDF5)]
+  F -->|reads only the view| G[iSOV viewer<br/>a person judges]
+  F -->|JSON| H[isov command line<br/>scripts and agents]
 ```
 
-记录先按基因、再按空间填充曲线（Z-order）排列。于是任何基因、任何缩放层级的一块区域，在磁盘上都是连续的一段，
-一次顺序读就能取出，不需要预先存很多份不同分辨率的表达。细节见[格式规范](docs/FORMAT.md)。
+Records are sorted by gene, then along a space-filling curve (Z-order). Any region of any gene at any zoom level is
+therefore one contiguous range on disk and takes one sequential read, with no need to store expression at many
+resolutions. Details are in the [format specification](docs/index.html#format) ([Chinese](docs/FORMAT.md)).
 
-## 明确不做
+## What it does not do
 
-不运行分割算法，不修改边界，不重新归属表达，不导出细胞矩阵，也不自动判断哪里错了。
-边界和理由写在[功能范围](docs/design/SCOPE.md)里。
+iSOV does not run segmentation, edit outlines, reassign transcripts, export cell matrices, or decide for you where the
+errors are. The reasoning is in the [scope document](docs/design/SCOPE.md) (in Chinese).
 
-目前的限制：Windows 版是交叉编译的，还没有在真机上验证；Intel 芯片的 Mac 和 Linux 没有安装包。
+Current limits: the Windows version is cross-compiled and has not been verified on a real machine yet, and there are no packages for Intel Macs or Linux.
 
-## 从源码构建
+## Build from source
 
-需要 Rust 1.92 以上，不需要安装 HDF5 或其他系统库。
+You need Rust 1.92 or later. HDF5 and other system libraries are not required.
 
 ```bash
 cargo build --release
 ```
 
-得到 `target/release/isov-viewer` 和 `target/release/isov`。
+This gives you `target/release/isov-viewer` and `target/release/isov`.
 
 <details>
-<summary><b>测试、打包与代码结构</b></summary>
+<summary><b>Tests, packaging and code layout</b></summary>
 
-测试用 `cargo test --release`。`tests/interop` 用独立的 Python 库生成各平台文件，导入后与真值逐条比较。
+Run the tests with `cargo test --release`. `tests/interop` generates files of every platform with independent Python libraries and compares each imported record with the ground truth.
 
-安装包用 `scripts/package-macos.sh`（dmg）和 `scripts/package-windows.sh`（在 macOS 或 Linux 上用 zig 交叉编译出 zip）生成。
-脚本开头写明了各自需要的工具，以及 macOS 正式签名和公证要设置的环境变量。
+Packages are built by `scripts/package-macos.sh` (dmg) and `scripts/package-windows.sh` (zip, cross-compiled with zig on macOS or Linux).
+The head of each script lists the tools it needs and, for macOS, the environment variables for signing and notarization.
 
 | | |
 |---|---|
-| `crates/isov-core` | 格式的读写 |
-| `crates/isov-import` | 各平台数据的导入 |
-| `crates/isov-cli`、`crates/isov-viewer` | 命令行和界面 |
-| [docs/FORMAT.md](docs/FORMAT.md) | 格式规范，附 Python 读取示例 |
-| [docs/design/SCOPE.md](docs/design/SCOPE.md) | 功能范围，以及明确不做什么 |
-| [docs/design/conversation.md](docs/design/conversation.md) | 设计讨论原文（当时的工作名称是 SEF） |
-| [docs/paper/manuscript.docx](docs/paper/manuscript.docx) | 文章手稿，由 `manuscript.md` 生成 |
+| `crates/isov-core` | Reading and writing the format |
+| `crates/isov-import` | Importing platform data |
+| `crates/isov-cli`, `crates/isov-viewer` | Command line and viewer |
+| [docs/index.html](docs/index.html) | Documentation page: viewer, command line, format specification with Python examples |
+| [docs/FORMAT.md](docs/FORMAT.md) | Format specification (Chinese) |
+| [docs/design/SCOPE.md](docs/design/SCOPE.md) | Scope, and what is deliberately left out (Chinese) |
+| [docs/design/conversation.md](docs/design/conversation.md) | The original design discussion, under the working name SEF (Chinese) |
+| [docs/paper/manuscript.docx](docs/paper/manuscript.docx) | Manuscript, generated from `manuscript.md` |
 
 </details>
 
 ---
 
-用着不顺手，或者想支持新的平台？[提一个 issue](https://github.com/xuzhougeng/isov/issues)。标记组、旋转和 metadata 着色都来自实验人员的反馈。
+Something in your way, or a platform missing? [Open an issue](https://github.com/xuzhougeng/isov/issues). Marker sets, rotation and metadata coloring all came from feedback by experimentalists.
