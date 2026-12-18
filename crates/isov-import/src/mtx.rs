@@ -22,24 +22,34 @@ pub struct Files {
     barcodes: PathBuf,
     features: PathBuf,
     positions: PathBuf,
+    pub visium: bool,
 }
 
 pub fn find(dir: &Path) -> Option<Files> {
+    files(dir).or_else(|| {
+        // Space Ranger 把坐标和矩阵放在同级目录。不要在任意父目录搜索，以免串样。
+        ["filtered_feature_bc_matrix", "raw_feature_bc_matrix", "level_matrix/level_1"]
+            .iter()
+            .find_map(|name| files(&dir.join(name)))
+    })
+}
+
+fn files(dir: &Path) -> Option<Files> {
+    let matrix = exists(dir, &["matrix.mtx.gz", "matrix.mtx"])?;
+    let sibling = matches!(dir.file_name().and_then(|s| s.to_str()), Some("filtered_feature_bc_matrix" | "raw_feature_bc_matrix"));
+    let positions = exists(dir, &[
+        "barcodes_pos.tsv.gz", "barcodes_pos.tsv", "cell_locations.tsv.gz", "cell_locations.tsv",
+        "tissue_positions.csv", "tissue_positions_list.csv", "spatial/tissue_positions.csv", "spatial/tissue_positions_list.csv",
+    ]).or_else(|| {
+        if !sibling { return None; }
+        exists(dir.parent()?, &["spatial/tissue_positions.csv", "spatial/tissue_positions_list.csv"])
+    })?;
     Some(Files {
-        matrix: exists(dir, &["matrix.mtx.gz", "matrix.mtx"])?,
+        matrix,
         barcodes: exists(dir, &["barcodes.tsv.gz", "barcodes.tsv", "barcode.tsv.gz"])?,
         features: exists(dir, &["features.tsv.gz", "features.tsv", "feature.tsv.gz", "genes.tsv.gz", "genes.tsv"])?,
-        positions: exists(
-            dir,
-            &[
-                "barcodes_pos.tsv.gz",
-                "barcodes_pos.tsv",
-                "tissue_positions.csv",
-                "tissue_positions_list.csv",
-                "spatial/tissue_positions.csv",
-                "spatial/tissue_positions_list.csv",
-            ],
-        )?,
+        visium: sibling && positions.file_name()?.to_string_lossy().starts_with("tissue_positions"),
+        positions,
     })
 }
 
@@ -88,22 +98,37 @@ fn pitch(points: &[[f64; 2]]) -> Option<f64> {
     Some(*near.select_nth_unstable_by(mid, f64::total_cmp).1)
 }
 
-pub fn import(
-    dir: &Path,
-    out: &Path,
-    sample: &str,
-    pitch_um: f64,
-    progress: &Progress,
-    notes: &mut Notes,
-) -> Result<Option<Affine>> {
-    let files = find(dir).context("matrix files")?;
-    progress.report(tr("读取捕获点坐标", "Reading spot positions"), 0.0)?;
+pub struct Layout {
+    pub geometry: Geometry,
+    pub grid: Vec<[u32; 2]>,
+    pub states: Vec<Capture>,
+    pub um: f64,
+    pub n: u32,
+}
 
+impl Layout {
+    pub fn add_spots(&self, b: &mut Builder) -> Result<()> {
+        for (&[x, y], &state) in self.grid.iter().zip(&self.states) {
+            if x != u32::MAX {
+                b.push_capture(x, y, state)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn layout(
+    positions: &Path,
+    barcodes: impl Iterator<Item = std::io::Result<String>>,
+    visium: bool,
+    pitch_um: f64,
+    notes: &mut Notes,
+) -> Result<Layout> {
     // barcode 可能有上千万个，只保存哈希。
     let hasher = RandomState::new();
     let mut order = HashMap::new();
     let mut n = 0u32;
-    for line in lines(&files.barcodes)? {
+    for line in barcodes {
         let line = line?;
         order.insert(hasher.hash_one(line.split('\t').next().unwrap_or_default().trim()), n);
         n += 1;
@@ -113,7 +138,7 @@ pub fn import(
     let mut points = vec![[f64::NAN; 2]; n as usize];
     let mut states = vec![Capture::TissueUnknown; n as usize];
     let mut matched = 0usize;
-    for (i, line) in lines(&files.positions)?.enumerate() {
+    for (i, line) in lines(positions)?.enumerate() {
         let line = line?;
         match parse_position(&line) {
             Some((code, p, state)) => {
@@ -127,7 +152,7 @@ pub fn import(
             }
             // 允许一行表头。
             None if i == 0 || line.trim().is_empty() => {}
-            None => bail!("{} {}: {line:?}", files.positions.display(), i + 1),
+            None => bail!("{} {}: {line:?}", positions.display(), i + 1),
         }
     }
     drop(order);
@@ -160,7 +185,13 @@ pub fn import(
     } else {
         (QUANTUM_UM, lo.map(|v| if v < 0.0 { (v * um).floor() } else { 0.0 }), 1024)
     };
-    let spot_um = if pitch_um == crate::BMK_S3000_PITCH_UM { 2.5 } else { pitch_um * 0.75 };
+    let spot_um = if visium {
+        pitch_um * 0.55
+    } else if pitch_um == crate::BMK_S3000_PITCH_UM {
+        2.5
+    } else {
+        pitch_um * 0.75
+    };
     let geometry = Geometry { unit_um: unit, origin_um: origin, tile_size, spot_shape: SpotShape::Circle, spot_um };
     let grid: Vec<[u32; 2]> = points
         .par_iter()
@@ -172,9 +203,23 @@ pub fn import(
             }
         })
         .collect();
-    drop(points);
+    Ok(Layout { geometry, grid, states, um, n })
+}
 
-    let mut b = Builder::new(out, "spot-matrix", sample, geometry)?;
+pub fn import(
+    dir: &Path,
+    out: &Path,
+    sample: &str,
+    pitch_um: f64,
+    progress: &Progress,
+    notes: &mut Notes,
+) -> Result<Option<Affine>> {
+    let files = find(dir).context("matrix files")?;
+    progress.report(tr("读取捕获点坐标", "Reading spot positions"), 0.0)?;
+    let layout = layout(&files.positions, lines(&files.barcodes)?, files.visium, pitch_um, notes)?;
+    let mut b = Builder::new(out, "spot-matrix", sample, layout.geometry)?;
+    layout.add_spots(&mut b)?;
+    let Layout { grid, n, um, .. } = layout;
     let mut n_genes = 0u32;
     for line in lines(&files.features)? {
         let line = line?;
@@ -183,13 +228,6 @@ pub fn import(
         b.add_gene(id, c.next().unwrap_or(id));
         n_genes += 1;
     }
-
-    for (&[x, y], &state) in grid.iter().zip(&states) {
-        if x != u32::MAX {
-            b.push_capture(x, y, state)?;
-        }
-    }
-    drop(states);
 
     let mut text = open_text(&files.matrix)?;
     let mut line = String::new();

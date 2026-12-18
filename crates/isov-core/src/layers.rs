@@ -91,7 +91,7 @@ pub struct Polygon {
 pub struct SegmentationWriter {
     tile_um: f64,
     ids: Vec<String>,
-    tiles: Vec<u32>,
+    tiles: Vec<[i32; 2]>,
     ptr: Vec<u64>,
     vertices: Vec<[f32; 2]>,
     max_radius: f64,
@@ -139,14 +139,14 @@ impl SegmentationWriter {
         }
         let center = [(lo[0] + hi[0]) as f64 / 2.0, (lo[1] + hi[1]) as f64 / 2.0];
         let tile = center.map(|c| (c / self.tile_um).floor());
-        if tile.iter().any(|t| !(0.0..=65535.0).contains(t)) {
+        if tile.iter().any(|t| !(-65535.0..=65535.0).contains(t)) {
             self.skipped += 1;
             return;
         }
         let half = (hi[0] - lo[0]).max(hi[1] - lo[1]) as f64 / 2.0;
         self.max_radius = self.max_radius.max(half);
         self.areas.push(area(&pts) as f32);
-        self.tiles.push(morton::encode(tile[0] as u32, tile[1] as u32));
+        self.tiles.push(tile.map(|v| v as i32));
         self.ids.push(cell.id);
         self.vertices.extend_from_slice(&pts);
         self.ptr.push(self.vertices.len() as u64);
@@ -168,8 +168,16 @@ impl SegmentationWriter {
     pub fn write(mut self, file: &H5File, name: &str) -> Result<()> {
         ensure!(!self.is_empty(), "{}", tr("没有读到任何细胞边界", "no cell boundaries found"));
         ensure_group(file, "segmentations", name)?;
+        // 只平移索引，不改变顶点和表达的世界坐标。非负坐标保持旧版布局。
+        let min = [0, 1].map(|k| self.tiles.iter().map(|t| t[k]).min().unwrap_or(0).min(0));
+        let mut keys = Vec::with_capacity(self.len());
+        for [x, y] in self.tiles.drain(..) {
+            let (x, y) = ((x - min[0]) as u32, (y - min[1]) as u32);
+            ensure!(x <= 65535 && y <= 65535, "segmentation exceeds the 16-bit tile grid");
+            keys.push(morton::encode(x, y));
+        }
         let mut order: Vec<u32> = (0..self.len() as u32).collect();
-        order.sort_by_key(|&i| self.tiles[i as usize]);
+        order.sort_by_key(|&i| keys[i as usize]);
 
         let mut ptr = vec![0u64];
         let mut vertices: Vec<f32> = Vec::with_capacity(self.vertices.len() * 2);
@@ -179,7 +187,7 @@ impl SegmentationWriter {
             ptr.push(vertices.len() as u64 / 2);
         }
         let ids: Vec<&str> = order.iter().map(|&i| self.ids[i as usize].as_str()).collect();
-        let tiles: Vec<u32> = order.iter().map(|&i| self.tiles[i as usize]).collect();
+        let tiles: Vec<u32> = order.iter().map(|&i| keys[i as usize]).collect();
 
         let base = format!("segmentations/{name}");
         write_strings(file, &format!("{base}/cell_id"), &ids)?;
@@ -198,6 +206,9 @@ impl SegmentationWriter {
         let group = file.root_group().group(&base)?;
         group.set_attr_numeric("n_cells", &(ids.len() as u64))?;
         group.set_attr_numeric("tile_um", &self.tile_um)?;
+        if min != [0, 0] {
+            group.set_attr_array_numeric("tile_origin_um", &min.map(|v| v as f64 * self.tile_um))?;
+        }
         group.set_attr_numeric("max_radius_um", &self.max_radius)?;
         group.set_attr_numeric("median_diameter_um", &(2.0 * (median_area / std::f64::consts::PI).sqrt()))?;
         Ok(())

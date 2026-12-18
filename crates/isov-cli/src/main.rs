@@ -91,7 +91,7 @@ struct LayerArgs {
     /// Stain image (TIFF, PNG, JPEG); repeatable. The layer is named after the file unless NAME= is given
     #[arg(long = "image", value_name = "[NAME=]PATH")]
     images: Vec<String>,
-    /// Cell boundaries (label or binary mask TIFF/PNG, GeoJSON, cellbin.gef, vertex csv/parquet);
+    /// Cell boundaries (mask TIFF/PNG, GeoJSON, cellbin.gef, vertex CSV/Parquet or MERFISH GeoParquet);
     /// repeatable, e.g. one per segmentation program. Named after the file unless NAME= is given
     #[arg(long = "cells", value_name = "[NAME=]PATH")]
     cells: Vec<String>,
@@ -134,7 +134,7 @@ fn named(s: &str) -> Layer {
 
 #[derive(Args)]
 struct ImportArgs {
-    /// .gem(.gz), .gef, Visium HD output folder, matrix folder, or transcript csv/parquet
+    /// .gem(.gz), .gef, Visium output folder, matrix folder, or transcript CSV/Parquet or folder
     input: PathBuf,
     #[arg(short, long)]
     output: PathBuf,
@@ -144,11 +144,11 @@ struct ImportArgs {
     #[arg(long)]
     sample: Option<String>,
     /// Center-to-center spot distance. Matrix folders only; positions there carry no unit
-    #[arg(long, value_name = "UM", default_value_t = isov_import::BMK_S3000_PITCH_UM)]
-    pitch_um: f64,
-    /// Micrometers per coordinate unit. Transcript tables only (CosMx pixels: 0.12028)
-    #[arg(long, value_name = "UM", default_value_t = 1.0)]
-    unit_um: f64,
+    #[arg(long, value_name = "UM")]
+    pitch_um: Option<f64>,
+    /// Micrometers per transcript coordinate unit. Overrides the detected CosMx pixel size
+    #[arg(long, value_name = "UM")]
+    unit_um: Option<f64>,
     /// Replace the output if it exists
     #[arg(long)]
     overwrite: bool,
@@ -317,6 +317,12 @@ fn info(path: &Path) -> Result<Value> {
     }
     let d = isov_import::detect(path)?;
     let mut argv = vec!["isov".to_owned(), "import".into(), path.display().to_string(), "-o".into(), format!("{}.isov", d.sample)];
+    if d.platform.needs_pitch() {
+        argv.extend(["--pitch-um".into(), d.pitch_um.to_string()]);
+    }
+    if let Some(unit) = d.cosmx_unit_um {
+        argv.extend(["--unit-um".into(), unit.to_string()]);
+    }
     for c in &d.cells {
         argv.extend(["--cells".into(), c.display().to_string()]);
     }
@@ -328,12 +334,10 @@ fn info(path: &Path) -> Result<Value> {
         "cells_found": d.cells,
         "import_command": argv,
     });
-    if d.platform.needs_pitch() {
-        v["check"] = format!(
-            "positions carry no unit; the default --pitch-um {} fits BMK S3000, set it for other chips",
-            isov_import::BMK_S3000_PITCH_UM
-        )
-        .into();
+    if let Some(check) = d.warning {
+        v["check"] = check.into();
+    } else if d.platform.needs_pitch() {
+        v["check"] = format!("verify the center-to-center spacing: --pitch-um {}", d.pitch_um).into();
     }
     Ok(v)
 }
@@ -551,15 +555,9 @@ pub struct Found {
 /// 盒子附近的细胞。
 pub fn cells_in(f: &IsovFile, layer: &str, b: [f64; 4]) -> Result<Vec<Found>> {
     let s = f.segmentation(layer)?;
-    // 细胞按中心归入 tile，所以向外扩一个最大半径。
-    let r = s.max_radius_um;
-    let range = |lo: f64, hi: f64| {
-        let at = |v: f64| (v / s.tile_um).floor().clamp(0.0, 65535.0) as u32;
-        at(lo - r)..=at(hi + r)
-    };
     let mut out = Vec::new();
-    for y in range(b[1], b[3]) {
-        for x in range(b[0], b[2]) {
+    for y in s.tile_range(0, 1, b[1], b[3]) {
+        for x in s.tile_range(0, 0, b[0], b[2]) {
             let batch = s.cells(0, x, y)?;
             for (i, w) in batch.start.windows(2).enumerate() {
                 let pts = &batch.vertices[w[0] as usize..w[1] as usize];

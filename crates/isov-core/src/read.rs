@@ -88,6 +88,8 @@ pub struct Raster<T> {
 pub struct Segmentation {
     pub name: String,
     pub tile_um: f64,
+    /// 分割索引的原点，与存储的绝对顶点坐标无关。
+    pub tile_origin_um: [f64; 2],
     pub max_radius_um: f64,
     pub median_diameter_um: f64,
     tiles: Vec<u32>,
@@ -105,6 +107,19 @@ pub struct CellBatch {
 }
 
 impl Segmentation {
+    /// 包含可能与视野相交的轮廓中心的节点范围。
+    pub fn tile_range(&self, level: u32, axis: usize, lo: f64, hi: f64) -> std::ops::RangeInclusive<u32> {
+        let side = self.tile_um * (1u64 << level) as f64;
+        let max = (65535u32 >> level) as f64;
+        let at = |v: f64| ((v - self.tile_origin_um[axis]) / side).floor().clamp(0.0, max) as u32;
+        at(lo - self.max_radius_um)..=at(hi + self.max_radius_um)
+    }
+
+    pub fn tile_corner(&self, level: u32, x: u32, y: u32) -> [f64; 2] {
+        let side = self.tile_um * (1u64 << level) as f64;
+        [0, 1].map(|k| self.tile_origin_um[k] + [x, y][k] as f64 * side)
+    }
+
     pub fn n_cells(&self) -> usize {
         self.tiles.len()
     }
@@ -565,8 +580,16 @@ impl IsovFile {
         let tiles = self.file.dataset(&format!("{base}/tile"))?.read_raw::<u32>()?;
         let ptr = self.file.dataset(&format!("{base}/vertex_ptr"))?.read_raw::<u64>()?;
         ensure!(ptr.len() == tiles.len() + 1, "segmentation index is inconsistent");
+        let tile_origin_um = if g.attr_names()?.iter().any(|n| n == "tile_origin_um") {
+            let origin = g.attr("tile_origin_um")?.read_numeric_as::<f64>()?;
+            ensure!(origin.len() == 2 && origin.iter().all(|v| v.is_finite()), "invalid tile_origin_um");
+            [origin[0], origin[1]]
+        } else {
+            [0.0; 2]
+        };
         Ok(Segmentation {
             name: name.to_owned(),
+            tile_origin_um,
             tile_um: num("tile_um")?,
             max_radius_um: num("max_radius_um")?,
             median_diameter_um: num("median_diameter_um")?,

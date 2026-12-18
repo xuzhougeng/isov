@@ -280,15 +280,10 @@ impl Painter<'_> {
     fn cell_tiles(&self, seg: &Segmentation) -> Vec<(u32, u32, u32, [f64; 2])> {
         // 选一个让节点在屏幕上大小适中的层级，瓦片数和每块的细胞数都不会太多。
         let level = ((400.0 / (seg.tile_um * self.camera.scale)).log2().round().max(0.0) as u32).min(16);
-        let side = seg.tile_um * (1u64 << level) as f64;
-        let (v, r) = (self.view(), seg.max_radius_um);
-        let range = |lo: f64, hi: f64| {
-            let max = (65_536u32 >> level).max(1) - 1;
-            let at = |v: f64| ((v / side).floor().max(0.0) as u32).min(max);
-            at(lo - r)..=at(hi + r)
-        };
-        let tile = |x: u32, y: u32| (level, x, y, [x as f64 * side, y as f64 * side]);
-        range(v[1], v[3]).flat_map(|y| range(v[0], v[2]).map(move |x| (x, y))).map(|(x, y)| tile(x, y)).collect()
+        let v = self.view();
+        seg.tile_range(level, 1, v[1], v[3])
+            .flat_map(|y| seg.tile_range(level, 0, v[0], v[2]).map(move |x| (level, x, y, seg.tile_corner(level, x, y))))
+            .collect()
     }
 
     /// 细胞轮廓。只填充时不画线，但仍要读取边界，指针才能指到细胞。

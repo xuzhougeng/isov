@@ -10,9 +10,11 @@ use isov_core::{Problem, Progress};
 use rust_hdf5::H5File;
 
 use crate::Notes;
-use crate::table::{self, Cell};
+use crate::table;
 
-const ID: &[&str] = &["cell_id", "cellID", "cell", "label_id", "barcode", "barcodes", "__index_level_0__", "index", "Unnamed: 0"];
+pub(crate) const ID: &[&str] = &[
+    "cell_id", "cellID", "cell", "label_id", "EntityID", "barcode", "barcodes", "__index_level_0__", "index", "Unnamed: 0",
+];
 /// 一遍最多读这么多列（另加编号列）。列更多时多读几遍，内存不随列数增长。
 const PER_PASS: usize = 7;
 
@@ -38,7 +40,10 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, note
             ),
         )),
     };
-    let columns: Vec<usize> = (0..header.len()).filter(|&i| i != id && !header[i].is_empty()).collect();
+    let ids = metadata::cell_ids(file, layer)?;
+    let layer_attrs = file.root_group().group(&format!("segmentations/{layer}"))?.attr_names()?;
+    let fov = table::find(&header, &["fov"]).filter(|_| layer_attrs.iter().any(|key| key == "fov_local_ids"));
+    let columns: Vec<usize> = (0..header.len()).filter(|&i| i != id && Some(i) != fov && !header[i].is_empty()).collect();
     if columns.is_empty() {
         bail!(Problem::new(
             "missing_column",
@@ -47,7 +52,6 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, note
         ));
     }
 
-    let ids = metadata::cell_ids(file, layer)?;
     let mut order: Vec<u32> = (0..ids.len() as u32).collect();
     order.sort_by(|&a, &b| ids[a as usize].cmp(&ids[b as usize]));
     // 一个编号可能对应几块轮廓，每块都要着色。
@@ -57,10 +61,11 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, note
         &order[lo..lo + n]
     };
 
-    let passes = columns.len().div_ceil(PER_PASS);
+    let per_pass = PER_PASS - usize::from(fov.is_some());
+    let passes = columns.len().div_ceil(per_pass);
     let (mut skipped, mut written) = (Vec::new(), 0);
-    for (pass, part) in columns.chunks(PER_PASS).enumerate() {
-        let wanted: Vec<Option<usize>> = std::iter::once(id).chain(part.iter().copied()).map(Some).collect();
+    for (pass, part) in columns.chunks(per_pass).enumerate() {
+        let wanted: Vec<Option<usize>> = std::iter::once(id).chain(fov).chain(part.iter().copied()).map(Some).collect();
         let mut builders: Vec<ColumnBuilder> = part.iter().map(|_| ColumnBuilder::new(ids.len())).collect();
         let mut seen = vec![false; ids.len()];
         let (mut unknown, mut repeated, mut example) = (0u64, 0u64, None);
@@ -68,8 +73,14 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, note
             path,
             &wanted,
             |c| {
-                let Some(key) = text(&c[0])? else { return Ok(()) };
-                let key = key.trim();
+                let Some(key) = c[0].text()? else { return Ok(()) };
+                let composite;
+                let key = if fov.is_some() {
+                    composite = format!("{}_{}", c[1].text()?.context("missing fov")?.trim(), key.trim());
+                    composite.as_str()
+                } else {
+                    key.trim()
+                };
                 let mut hit = find(key);
                 if hit.is_empty() && let Some(short) = space_ranger(key) {
                     hit = find(short);
@@ -80,8 +91,8 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, note
                     return Ok(());
                 };
                 repeated += std::mem::replace(&mut seen[first as usize], true) as u64;
-                for (b, v) in builders.iter_mut().zip(&c[1..]) {
-                    if let Some(v) = text(v)? {
+                for (b, v) in builders.iter_mut().zip(&c[c.len() - part.len()..]) {
+                    if let Some(v) = v.text()? {
                         hit.iter().for_each(|&i| b.set(i as usize, &v));
                     }
                 }
@@ -151,14 +162,6 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, note
         ));
     }
     Ok(())
-}
-
-fn text<'a>(c: &'a Cell) -> Result<Option<std::borrow::Cow<'a, str>>> {
-    Ok(match c {
-        Cell::Text(b) => Some(std::str::from_utf8(b).context(tr("不是 UTF-8 文本", "not UTF-8 text"))?.into()),
-        Cell::Num(v) => Some(v.to_string().into()),
-        Cell::Missing => None,
-    })
 }
 
 #[cfg(test)]

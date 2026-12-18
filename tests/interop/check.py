@@ -2,7 +2,7 @@
 
 用法：python check.py DATA_DIR [ISOV_BINARY]
 """
-import io, json, subprocess, sys
+import gzip, io, json, subprocess, sys, tempfile
 from pathlib import Path
 
 import h5py, numpy as np, pandas as pd
@@ -215,3 +215,55 @@ assert not list(data.glob("*.partial")), "失败后留下了临时文件"
 assert call("info", data / "hd")["import_command"][0] == "isov"
 assert call("query", f, "--genes", "EPCAM", "--limit", 5)["truncated"] is True
 print("cli contract ok")
+
+# Independent encoders exercise JPEG 2000 edge tiles and the targeted molecule fallback.
+def check_jpeg2000(root):
+    (root / "transcripts.csv.gz").write_bytes(gzip.compress(b"gene,x,y\nA,1,2\n"))
+    (root / "experiment.xenium").write_text('{"pixel_size": 0.2125}')
+    for dtype, chunks in [(np.uint16, {"tile": (64, 64)}), (np.uint8, {"rowsperstrip": 32})]:
+        gray = np.random.default_rng(123).integers(0, np.iinfo(dtype).max, (99, 131), dtype=dtype)
+        src = root / "morphology.ome.tif"
+        tifffile.imwrite(src, gray, compression=34712, compressionargs={"reversible": True}, **chunks)
+        out = root / "image.isov"
+        info = call("import", root, "-o", out, "--overwrite", "--image", f"DAPI={src}")
+        assert info["images"][0]["pixel_to_um"] == [0.2125, 0, 0, 0, 0.2125, 0]
+        with h5py.File(out) as f:
+            pixels = f["images/DAPI/level_0"][:]
+            assert pixels.dtype == dtype and np.array_equal(pixels, gray)
+    print("JPEG 2000 gray tiles and strips ok")
+
+
+def check_molecules(root):
+    (root / "spatial").mkdir()
+    (root / "spatial/tissue_positions.csv").write_text(
+        "barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n"
+        "B-1,0,0,2,50,200\nA-1,1,0,0,50,0\nC-1,1,0,4,50,400\n")
+    path = root / "molecule_info.h5"
+    lib = {"library_type": "Gene Expression", "gem_group": 1, "target_set_name": "panel"}
+    with h5py.File(path, "w") as f:
+        f["library_info"] = np.array([json.dumps([lib])], dtype="S512")
+        f["features/id"] = f["features/name"] = np.array([b"X", b"Y", b"Z"])
+        f["features/target_sets/panel"] = [2, 1]
+        f["barcodes"] = np.array([b"A", b"B", b"C"])
+        f["barcode_info/pass_filter"] = [[0, 0, 0], [2, 0, 0]]
+        f["barcode_idx"] = [0, 0, 0, 1, 2]
+        f["feature_idx"] = [0, 1, 1, 1, 2]
+        f["count"] = [3, 4, 1, 8, 2]
+    out = root / "targeted.isov"
+    for source in [root, path]:
+        info = call("import", source, "-o", out, "--overwrite")
+        assert info["total_umi"] == 3 and info["capture_spots"]["outside_tissue"] == 1
+        with h5py.File(out) as f:
+            assert f["genes/id"].asstr()[:].tolist() == ["Z", "Y"]
+            assert f["genes/total"][:].tolist() == [1, 2]
+    with h5py.File(path, "r+") as f:
+        f["library_info"][0] = json.dumps([lib, lib])
+    run("import", root, "-o", out, "--overwrite", ok=False)
+    assert call("info", out)["total_umi"] == 3
+    print("targeted Visium molecule counts and library checks ok")
+
+
+with tempfile.TemporaryDirectory(dir=data) as tmp:
+    check_jpeg2000(Path(tmp))
+with tempfile.TemporaryDirectory(dir=data) as tmp:
+    check_molecules(Path(tmp))

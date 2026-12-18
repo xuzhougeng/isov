@@ -170,17 +170,21 @@ isov-viewer demo.isov --genes CD3D,TRAC,EPCAM --center 281,202 --size 85</code><
 <thead><tr><th>Platform</th><th>What to choose</th><th>Good to know</th></tr></thead>
 <tbody>
 <tr><td>Stereo-seq</td><td><code>.gem</code>, <code>.gem.gz</code> or <code>.gef</code> with bin1</td><td>Coordinates are DNB numbers on a 0.5 µm grid</td></tr>
-<tr><td>Visium HD</td><td>The Space Ranger output folder</td><td>Uses the 2 µm squares. Image registration is read from <code>tissue_positions.parquet</code>. Segmentation results in <code>segmented_outputs</code> are found automatically</td></tr>
+<tr><td>Visium HD</td><td>The Space Ranger output folder</td><td>Uses the 2 µm squares. Include <code>tissue_positions.parquet</code> to register full-resolution images and discover boundaries in <code>segmented_outputs</code></td></tr>
+<tr><td>Visium</td><td>MTX in <code>filtered_feature_bc_matrix</code> or <code>raw_feature_bc_matrix</code> alongside <code>spatial</code></td><td>Defaults to 100 µm spacing and 55 µm diameter. For a single targeted Gene Expression library, iSOV can also read <code>molecule_info.h5</code> with <code>spatial/tissue_positions.csv</code>. Each molecule on a passing barcode and target gene counts as one UMI</td></tr>
+<tr><td>DBiT and SeekSpace</td><td>MTX with barcodes, features and <code>barcodes_pos.tsv</code> or <code>cell_locations.tsv</code>, optionally gzipped</td><td>Verify the pitch inferred from a DBiT folder ending in <code>_20um</code> or similar. Supply the actual center distance for SeekSpace using <code>--pitch-um</code></td></tr>
 <tr><td>BMK S3000</td><td>The folder with <code>matrix.mtx</code>, barcodes, features and <code>barcodes_pos</code></td><td>Positions carry no unit, so they are scaled to a center-to-center spot distance of 3.5 µm. Change the distance for other chips</td></tr>
 <tr><td>Xenium and others</td><td>The output folder, or a csv / parquet file with gene, x and y columns</td><td>Transcripts with QV &lt; 20 are removed if there is a <code>qv</code> column. Xenium cell boundaries are found automatically</td></tr>
+<tr><td>CosMx</td><td>One <code>*tx_file.csv</code> with global pixel coordinates, or its folder</td><td>Reads <code>ImPixel_nm</code> from the run configuration. Check the 0.12028 µm fallback if that value is missing. The global polygons and metadata share a combined FOV and cell ID</td></tr>
+<tr><td>MERFISH</td><td>The region folder with <code>detected_transcripts.parquet</code> or CSV</td><td>Expression is projected onto XY. GeoParquet Polygon and MultiPolygon exteriors are grouped by <code>ZIndex</code>. Add metadata alongside the boundaries to label all planes by <code>EntityID</code></td></tr>
 </tbody></table></div>
-<p>Transcript tables are expected in micrometers. If yours are in another unit, use the command line and pass <code>--unit-um</code>; for CosMx pixels that is <code>--unit-um 0.12028</code>.</p>
+<p>Transcript tables default to micrometers except for CosMx global pixel coordinates. Set the coordinate unit in the import dialog or use <code>--unit-um</code>. Run <code>isov info PATH</code> to check the proposed command and scale assumptions.</p>
 
 <h3>Layers</h3>
 <div class="table"><table class="stack">
 <thead><tr><th>Layer</th><th>Formats</th></tr></thead>
 <tbody>
-<tr><td>Stain image</td><td>TIFF (first page), PNG or JPEG; 8- or 16-bit gray, or 8-bit RGB. TIFF with JPEG 2000 compression is not supported</td></tr>
+<tr><td>Stain image</td><td>TIFF (first page), PNG or JPEG in 8- or 16-bit gray or 8-bit RGB. JPEG 2000 TIFF (compression 34712) supports 8- and 16-bit grayscale</td></tr>
 <tr><td>Cell boundaries</td><td>Label or binary mask (TIFF, PNG), GeoJSON, cellbin GEF, or a vertex table (csv, parquet) with a cell id, x and y. Label images exported from Cellpose, StarDist and similar tools work directly</td></tr>
 <tr><td>Cell metadata</td><td>csv or tsv, optionally gzipped, or parquet; one row per cell. In scanpy, <code>adata.obs.to_csv("obs.csv")</code> is enough</td></tr>
 </tbody></table></div>
@@ -191,9 +195,9 @@ isov-viewer demo.isov --genes CD3D,TRAC,EPCAM --center 281,202 --size 85</code><
 <li><b>Stereo-seq:</b> one pixel is one spot, 0.5 µm, starting at the same corner.</li>
 <li><b>Visium HD:</b> pixels of the full-resolution image given to Space Ranger.</li>
 <li><b>BMK S3000:</b> one pixel is one unit of the positions file.</li>
-<li><b>Xenium and other transcript tables:</b> there is no registration, so you must give the pixel size.</li>
+<li><b>Xenium</b> uses <code>pixel_size</code> from <code>experiment.xenium</code> for full-resolution images. CosMx global coordinates use the transcript pixel size. For tables without registration, give the pixel size manually.</li>
 </ul>
-<p>To place a layer yourself, tick "Set the image position manually" in the import dialog, or pass <code>--um-per-px</code> and, if needed, <code>--offset-um</code>. Vertex tables are read as micrometers unless you give a pixel size.</p>
+<p>To place a layer yourself, tick "Set the image position manually" in the import dialog, or pass <code>--um-per-px</code> and, if needed, <code>--offset-um</code>. Xenium cell and nucleus vertices and MERFISH GeoParquet outlines remain in micrometers. Other vertex tables default to micrometers unless they use CosMx global pixels.</p>
 
 <h3>How metadata is matched to cells</h3>
 <p>The table needs a column of cell identifiers, such as <code>cell_id</code>. If there is none, <code>barcode</code> or an unnamed index column is used. Identifiers must match those of the boundary layer. For a label mask, that is the pixel value.</p>
@@ -234,7 +238,7 @@ isov-viewer demo.isov --genes CD3D,TRAC,EPCAM --center 281,202 --size 85</code><
 <p>To add metadata, a stain or more boundaries to a file that is already open, click "Add stain, boundaries, metadata…".</p>
 
 <h3>Is an empty area really empty?</h3>
-<p>Point at it. For Visium HD and BMK S3000, the viewer tells you whether there is a capture spot at that position. Visium HD also records whether the spot lies in tissue. Stereo-seq and Xenium files contain no list of capture spots, so for them the reason stays unknown.</p>
+<p>Point at it. For Visium and matrices with spot positions, the viewer tells you whether there is a capture spot at that position. Visium also records whether the spot lies in tissue when a tissue table is available. Stereo-seq and Xenium files contain no list of capture spots, so for them the reason stays unknown.</p>
 
 <h3>What is kept</h3>
 <p>Marker sets, colors and drawing styles last until you close the file and are not saved in it. Stain images, boundaries and metadata are part of the file. The interface language is remembered; switch it at the top of the window.</p>
@@ -419,9 +423,11 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
     level_&lt;k&gt;          u8 or u16, [h, w] or [h, w, 3], each level half the size
 /segmentations/&lt;name&gt;  optional, any number, one group per segmentation
     attributes n_cells, tile_um, max_radius_um, median_diameter_um,
+               tile_origin_um[2] (optional) index origin in µm, defaults to [0, 0]
+               fov_local_ids (optional) 1 for combined fov_cellID identifiers
                source (optional) name of the imported file
     cell_id            string [C]
-    tile               u32 [C]      Morton code of the tile holding the cell center, ascending
+    tile               u32 [C]      Morton code of floor((center - tile_origin_um) / tile_um), ascending
     vertex_ptr         u64 [C+1]
     vertices           f32 [V, 2]   micrometers; the first vertex is not repeated at the end
     center             f32 [C, 2]   optional, always present with metadata. Center of the

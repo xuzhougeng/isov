@@ -20,6 +20,10 @@ pub fn find(dir: &Path) -> Option<PathBuf> {
         .find(|d| d.canonicalize().is_ok_and(|c| c.ends_with("square_002um")) && exists(d, &MATRICES).is_some())
 }
 
+pub fn positions(dir: &Path) -> Option<PathBuf> {
+    exists(dir, &["spatial/tissue_positions.parquet", "tissue_positions.parquet"])
+}
+
 fn parse_barcode(b: &str) -> Option<(u32, u32)> {
     let mut parts = b.split('-').next()?.rsplit('_');
     let col = parts.next()?.parse().ok()?;
@@ -70,8 +74,7 @@ pub fn import(dir: &Path, out: &Path, sample: &str, progress: &Progress) -> Resu
         at += m;
         progress.report(tr("读取表达", "Reading expression"), at as f32 / n as f32)?;
     }
-    let positions = exists(dir, &["spatial/tissue_positions.parquet", "tissue_positions.parquet"]);
-    let transform = positions.map(|p| read_positions(&p, &mut b, progress)).transpose()?;
+    let transform = positions(dir).map(|p| read_positions(&p, &mut b, progress)).transpose()?;
     b.finish(progress)?;
     Ok(transform)
 }

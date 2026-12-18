@@ -93,16 +93,21 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 
 | 平台 | 选择什么 | 需要知道的 |
 |---|---|---|
-| **Stereo-seq** | `.gem` / `.gem.gz` / `.gef` | 有 cellbin GEF 时可作为边界导入 |
-| **Visium HD** | Space Ranger 输出文件夹 | 使用 2 µm 方格；H&E 配准自动读取 |
-| **百创 S3000** | `matrix.mtx` + `barcodes_pos` 所在文件夹 | 按相邻点间距 3.5 µm 换算，可修改 |
-| **Xenium 等** | 输出文件夹，或含 gene、x、y 的 csv / parquet | QV < 20 的转录本会被去掉 |
+| **Stereo-seq** | `.gem`、`.gem.gz`、`.gef` 或包含 `tissue.gef` 和 `cellbin.gef` 的目录 | cellbin GEF 可作为边界导入 |
+| **Visium HD** | Space Ranger 输出文件夹 | 使用 2 µm 方格。自动配准图像和边界需要 `tissue_positions.parquet` |
+| **Visium** | 含 `filtered_feature_bc_matrix` 或 `raw_feature_bc_matrix`（MTX）及 `spatial` 的目录 | 默认点间距 100 µm，直径 55 µm。单文库靶向基因表达数据还可用 `molecule_info.h5` 和 `spatial/tissue_positions.csv` |
+| **百创 S3000、DBiT、SeekSpace** | MTX、features、barcodes 及 `barcodes_pos.tsv` 或 `cell_locations.tsv`，可用 gzip 压缩 | 百创默认间距 3.5 µm。DBiT 请核对目录名中的间距，SeekSpace 请用 `--pitch-um` 指定实际间距 |
+| **Xenium** | 输出文件夹或转录本表 | 过滤 QV < 20 的转录本。有 `experiment.xenium` 时自动读取原图像素大小 |
+| **CosMx** | 含全局像素坐标的单个 `*tx_file.csv` 或所在目录 | 从配置读取 `ImPixel_nm`，缺失时暂用 0.12028 µm，请核对或用 `--unit-um` 修改。轮廓和 metadata 按视野与细胞编号联合匹配 |
+| **MERFISH** | 包含 `detected_transcripts.parquet` 或 CSV 的区域目录 | 表达投影到 XY，GeoParquet 边界按 `ZIndex` 分层，metadata 按 `EntityID` 匹配 |
 
 | 图层 | 格式 |
 |---|---|
-| 染色图 | TIFF（第一页）、PNG、JPEG。不支持 JPEG2000 压缩的 TIFF，需要先另存为其他压缩方式 |
+| 染色图 | TIFF（第一页）、PNG、JPEG。JPEG 2000 压缩的 TIFF（压缩标记 34712）支持 8 位和 16 位灰度 |
 | 细胞边界 | 标签或二值 mask、GeoJSON、cellbin GEF、顶点表，可以同时放几套。Cellpose、StarDist 等导出的 TIFF 或 PNG 标签图可以直接用 |
 | 细胞 metadata | csv、tsv（可 gzip）、parquet，每行一个细胞。scanpy 的 `adata.obs.to_csv("obs.csv")` 可以直接用 |
+
+运行 `isov info 路径` 查看推荐导入命令和尺度提示。MERFISH 的边界和 metadata 一起导入时，所有 Z 层都会匹配。向现有文件追加 metadata 时，可用 `--metadata-layer "Cells Z3"` 指定某一层（假设原边界集名为 `Cells`）。
 
 ## 能做什么
 
@@ -126,7 +131,7 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 
 **旋转切片。** 转到你习惯的方向。只影响显示，坐标始终是文件里的微米。
 
-**分清“没测到”和“没有捕获点”。** 指针移到空白处就会说明（Visium HD、百创；其他平台没有捕获点清单）。
+**查看空白处有没有捕获点。** 对 Visium 和提供了点位表的矩阵，指针移到空白处就会显示该位置是否有捕获点。
 
 | 操作 | 方式 |
 |---|---|

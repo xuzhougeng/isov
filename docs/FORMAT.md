@@ -44,9 +44,11 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
     level_<k>          u8 或 u16，[h, w] 或 [h, w, 3]，每层缩小一半
 /segmentations/<name>  可选，任意多个，每种分割结果一组
     属性 n_cells, tile_um, max_radius_um, median_diameter_um,
+         tile_origin_um[2]（可选）分割索引原点，缺省为 [0, 0]，单位为微米
+         fov_local_ids（可选）存在时值为 1，编号采用 fov_cellID
          source（可选）导入时的文件名
     cell_id            字符串 [C]
-    tile               u32 [C]      细胞中心所在 tile 的 Morton 编码，升序
+    tile               u32 [C]      对 floor((center - tile_origin_um) / tile_um) 做 Morton 编码，升序
     vertex_ptr         u64 [C+1]
     vertices           f32 [V, 2]   微米坐标，首尾不重复
     center             f32 [C, 2]   可选，有 metadata 时一定有。细胞外接矩形的中心，微米
@@ -105,6 +107,14 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 
 各套之间互相独立：细胞数、`cell_id` 和 metadata 各是各的，不同组里相同的 `cell_id` **不表示**同一个细胞。
 它们共用同一个微米坐标系，所以同一位置可以直接换着看。
+
+轮廓中心有负坐标时，写入方会把该轴的索引原点移到最小中心所在的 tile。
+读取方用 `tile_origin_um + [tx, ty] * tile_um` 计算第 0 层 tile 的左上角。
+顶点和中心仍是绝对微米坐标。旧文件没有 `tile_origin_um` 时按零原点读取。
+
+MERFISH 的每个 `ZIndex` 单独保存为一组，例如 `Cells Z3`。一个细胞的多个外环各占一行，
+共享同一 `cell_id` 和 metadata。此时 `n_cells` 是轮廓行数，按编号去重才是该层的细胞数。
+表达数据只保存 XY 投影。
 
 颜色、透明度、画轮廓还是填充属于显示方式，不写进文件。
 
