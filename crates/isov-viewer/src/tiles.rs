@@ -9,21 +9,36 @@ use std::sync::{Arc, Condvar, Mutex};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
-use isov_core::{GeneIndex, IsovFile, Segmentation, read::CellBatch};
+use isov_core::metadata::{Coloring, MISSING};
+use isov_core::{GeneIndex, GeneSet, IsovFile, Segmentation, read::CellBatch};
 
-use crate::gpu::{Gpu, Shape};
+use crate::gpu::{CellVertex, Gpu, Shape};
 
 /// 瓦片缓存上限。
 const CACHE_BYTES: usize = 256 << 20;
 pub const IMAGE_TILE: u32 = 512;
 pub const DENSITY_TILE: u32 = 256;
 
+/// 用哪一列 metadata 给细胞着色。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Column {
+    pub layer: u32,
+    pub index: u32,
+    /// 用户要求把数值当分类看，或反过来。
+    pub flipped: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Source {
-    Gene(u32),
+    /// 基因组合的编号，见 [`Tiles::genes`]。
+    Genes(u32),
     Density,
     Image(u32),
     Cells(u32),
+    /// 着色的细胞多边形，瓦片划分与 `Cells` 相同。
+    Fill(Column),
+    /// 全部细胞的中心，只有一块。
+    Dots(Column),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -51,12 +66,14 @@ enum Loaded {
     Tile(Key, Result<Tile>),
     Index(u32, Result<GeneIndex>),
     Cells(u32, Result<Segmentation>),
+    Coloring(Column, Result<Coloring>),
 }
 
 #[derive(Default)]
 struct Queue {
     genes: Vec<u32>,
     layers: Vec<u32>,
+    columns: Vec<Column>,
     /// 按优先级从低到高，从末尾取。
     tiles: Vec<Job>,
     busy: HashSet<Key>,
@@ -65,12 +82,15 @@ struct Queue {
 
 struct Job {
     key: Key,
-    index: Option<Arc<GeneIndex>>,
+    genes: Option<Arc<GeneSet>>,
     cells: Option<Arc<Segmentation>>,
+    coloring: Option<Arc<Coloring>>,
 }
 
 struct Shared {
     file: IsovFile,
+    /// 每个边界图层的 metadata 列名。
+    columns: Vec<Vec<String>>,
     gpu: Arc<Gpu>,
     density_full: f32,
     queue: Mutex<Queue>,
@@ -85,7 +105,9 @@ pub struct Tiles {
     frame: u64,
     missing: Vec<Key>,
     indexes: HashMap<u32, Option<Arc<GeneIndex>>>,
+    sets: HashMap<Vec<u32>, (u32, Option<Arc<GeneSet>>)>,
     cells: HashMap<u32, Option<Arc<Segmentation>>>,
+    colorings: HashMap<Column, Option<Arc<Coloring>>>,
     pub error: Option<String>,
 }
 
@@ -99,7 +121,8 @@ impl Drop for Tiles {
 impl Tiles {
     pub fn new(file: IsovFile, gpu: Arc<Gpu>, ctx: &egui::Context) -> Result<Self> {
         let density_full = density_scale(&file)?;
-        let shared = Arc::new(Shared { file, gpu, density_full, queue: Default::default(), wake: Condvar::new() });
+        let columns = file.segmentations.iter().map(|s| file.metadata_names(s)).collect::<Result<_>>()?;
+        let shared = Arc::new(Shared { file, columns, gpu, density_full, queue: Default::default(), wake: Condvar::new() });
         let (send, results) = crossbeam_channel::unbounded();
         let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
         for _ in 0..n {
@@ -114,13 +137,20 @@ impl Tiles {
             frame: 0,
             missing: Vec::new(),
             indexes: HashMap::new(),
+            sets: HashMap::new(),
             cells: HashMap::new(),
+            colorings: HashMap::new(),
             error: None,
         })
     }
 
     pub fn file(&self) -> &IsovFile {
         &self.shared.file
+    }
+
+    /// 一个边界图层的 metadata 列名。
+    pub fn columns(&self, layer: u32) -> &[String] {
+        &self.shared.columns[layer as usize]
     }
 
     /// 收取已完成的结果。每帧开始时调用一次。
@@ -157,6 +187,13 @@ impl Tiles {
                     }
                     Err(e) => Some(e),
                 },
+                Loaded::Coloring(c, r) => match r {
+                    Ok(v) => {
+                        self.colorings.insert(c, Some(Arc::new(v)));
+                        None
+                    }
+                    Err(e) => Some(e),
+                },
             };
             if let Some(e) = failed {
                 self.error = Some(format!("{e:#}"));
@@ -164,8 +201,22 @@ impl Tiles {
         }
     }
 
+    /// 一组基因合成的图层：编号和索引。索引还没读完时返回 `None`。
+    pub fn genes(&mut self, genes: &[u32]) -> Option<(u32, Arc<GeneSet>)> {
+        let next = self.sets.len() as u32;
+        let (id, set) = self.sets.get(genes).cloned().unwrap_or((next, None));
+        if let Some(set) = set {
+            return Some((id, set));
+        }
+        // 先全部请求一遍，不要读完一个才请求下一个。
+        let indexes: Vec<_> = genes.iter().map(|&g| self.index(g)).collect();
+        let set = indexes.into_iter().collect::<Option<Vec<_>>>().map(|v| Arc::new(GeneSet(v)));
+        self.sets.insert(genes.to_vec(), (id, set.clone()));
+        set.map(|s| (id, s))
+    }
+
     /// 基因的 tile 索引，第一次调用时开始后台读取。
-    pub fn index(&mut self, gene: u32) -> Option<Arc<GeneIndex>> {
+    fn index(&mut self, gene: u32) -> Option<Arc<GeneIndex>> {
         if let Some(i) = self.indexes.get(&gene) {
             return i.clone();
         }
@@ -183,6 +234,22 @@ impl Tiles {
         self.shared.queue.lock().unwrap().layers.push(layer);
         self.shared.wake.notify_one();
         None
+    }
+
+    /// 一列 metadata 的着色，第一次调用时开始后台读取。
+    pub fn coloring(&mut self, column: Column) -> Option<Arc<Coloring>> {
+        if let Some(c) = self.colorings.get(&column) {
+            return c.clone();
+        }
+        self.colorings.insert(column, None);
+        self.shared.queue.lock().unwrap().columns.push(column);
+        self.shared.wake.notify_one();
+        None
+    }
+
+    /// 只查已经读好的着色。
+    pub fn loaded_coloring(&self, column: Column) -> Option<&Coloring> {
+        self.colorings.get(&column)?.as_deref()
     }
 
     /// 取一个瓦片；不在缓存里就排队读取。先请求的优先。
@@ -209,12 +276,16 @@ impl Tiles {
             .rev()
             .map(|&key| Job {
                 key,
-                index: match key.source {
-                    Source::Gene(g) => self.indexes.get(&g).cloned().flatten(),
+                genes: match key.source {
+                    Source::Genes(id) => self.sets.values().find(|s| s.0 == id).and_then(|s| s.1.clone()),
                     _ => None,
                 },
                 cells: match key.source {
-                    Source::Cells(i) => self.cells.get(&i).cloned().flatten(),
+                    Source::Cells(layer) | Source::Fill(Column { layer, .. }) => self.cells.get(&layer).cloned().flatten(),
+                    _ => None,
+                },
+                coloring: match key.source {
+                    Source::Fill(c) | Source::Dots(c) => self.colorings.get(&c).cloned().flatten(),
                     _ => None,
                 },
             })
@@ -240,6 +311,7 @@ impl Tiles {
         self.missing.is_empty()
             && self.indexes.values().all(Option::is_some)
             && self.cells.values().all(Option::is_some)
+            && self.colorings.values().all(Option::is_some)
     }
 }
 
@@ -271,6 +343,10 @@ fn work(shared: &Shared, send: &Sender<Loaded>, ctx: &egui::Context) {
                 drop(q);
                 break Loaded::Cells(i, shared.file.segmentation(&shared.file.segmentations[i as usize]));
             }
+            if let Some(c) = q.columns.pop() {
+                drop(q);
+                break Loaded::Coloring(c, color(shared, c));
+            }
             if let Some(job) = q.tiles.pop() {
                 if !q.busy.insert(job.key) {
                     continue;
@@ -287,11 +363,18 @@ fn work(shared: &Shared, send: &Sender<Loaded>, ctx: &egui::Context) {
     }
 }
 
+fn color(shared: &Shared, c: Column) -> Result<Coloring> {
+    let layer = &shared.file.segmentations[c.layer as usize];
+    let values = shared.file.metadata(layer, &shared.columns[c.layer as usize][c.index as usize])?;
+    let other = if c.flipped { values.flipped() } else { None };
+    Ok(Coloring::new(other.unwrap_or(values)))
+}
+
 fn load(shared: &Shared, job: &Job) -> Result<Tile> {
     let (file, gpu, k) = (&shared.file, &shared.gpu, job.key);
     Ok(match k.source {
-        Source::Gene(_) => {
-            let bins = file.bins(job.index.as_ref().context("index")?, k.level, k.x, k.y)?;
+        Source::Genes(_) => {
+            let bins = file.set_bins(job.genes.as_ref().context("index")?, k.level, k.x, k.y)?;
             Tile {
                 bytes: 64 + size_of_val(&bins[..]),
                 shape: (!bins.is_empty()).then(|| gpu.upload_bins(&bins)),
@@ -344,6 +427,41 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
                 shape: (!lines.is_empty()).then(|| gpu.upload_segments(&lines)),
                 size: [0; 2],
                 cells: Some(batch),
+            }
+        }
+        Source::Fill(_) => {
+            let (seg, coloring) = (job.cells.as_ref().context("segmentation")?, job.coloring.as_ref().context("coloring")?);
+            let batch = seg.cells(k.level, k.x, k.y)?;
+            let side = seg.tile_um * (1u64 << k.level) as f64;
+            let o = [(k.x as f64 * side) as f32, (k.y as f64 * side) as f32];
+            let (mut cut, mut triangles, mut out) = (earcut::Earcut::new(), Vec::<u32>::new(), Vec::new());
+            for (i, w) in batch.start.windows(2).enumerate() {
+                let slot = coloring.slots[batch.first_cell as usize + i];
+                if slot == MISSING {
+                    continue;
+                }
+                let pts = &batch.vertices[w[0] as usize..w[1] as usize];
+                let local = |p: [f32; 2]| [p[0] - o[0], p[1] - o[1]];
+                cut.earcut(pts.iter().map(|&p| local(p)), &[], &mut triangles);
+                out.extend(triangles.iter().map(|&t| CellVertex { at: local(pts[t as usize]), slot: slot as u32 }));
+            }
+            Tile {
+                bytes: 64 + size_of_val(&out[..]),
+                shape: (!out.is_empty()).then(|| gpu.upload_fill(&out)),
+                size: [0; 2],
+                cells: None,
+            }
+        }
+        Source::Dots(c) => {
+            let coloring = job.coloring.as_ref().context("coloring")?;
+            let centers = file.cell_centers(&file.segmentations[c.layer as usize])?;
+            let cells = centers.into_iter().zip(&coloring.slots).filter(|(_, s)| **s != MISSING);
+            let out: Vec<CellVertex> = cells.map(|(at, &s)| CellVertex { at, slot: s as u32 }).collect();
+            Tile {
+                bytes: 64 + size_of_val(&out[..]),
+                shape: (!out.is_empty()).then(|| gpu.upload_dots(&out)),
+                size: [0; 2],
+                cells: None,
             }
         }
     })

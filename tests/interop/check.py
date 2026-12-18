@@ -126,6 +126,46 @@ for name, (args, truth, tol) in cases.items():
         assert np.allclose(a @ [*p, 1], [300, 200], atol=1e-6), a
     print(msg)
 
+def check_metadata(name, table, index_of):
+    """导入 metadata，再按格式文档用 h5py 独立读取，按细胞编号逐个与真值比较。"""
+    path = data / f"{name}.isov"
+    info = call("add", path, "--metadata", data / table)
+    layer = info["cells"][0]
+    assert [c["name"] for c in layer["metadata"]] == ["cell_type", "leiden", "pct_mito", "total_umis"], layer
+    assert any("note" in n for n in info["notes"]), info["notes"]
+    truth = pd.read_parquet(data / "obs.truth.parquet")
+    with h5py.File(path) as f:
+        s = f["segmentations"][layer["name"]]
+        row = np.array([index_of(i) for i in s["cell_id"].asstr()[:]])
+        ptr, v = s["vertex_ptr"][:], s["vertices"][:]
+        mid = np.array([(v[a:b].min(0) + v[a:b].max(0)) / 2 for a, b in zip(ptr, ptr[1:])])
+        assert np.allclose(s["center"][:], mid)
+        has = row < len(truth) - 5
+        for c in ("cell_type", "leiden"):
+            g = s["metadata"][c]; code = g["code"][:]
+            assert g.attrs["kind"] == "category" and ((code == 65535) == ~has).all()
+            assert (g["label"].asstr()[:][code[has]] == truth[c].astype(str).to_numpy()[row[has]]).all(), c
+        for c in ("total_umis", "pct_mito"):
+            g = s["metadata"][c]; got = g["value"][:]
+            assert g.attrs["kind"] == "continuous" and np.isnan(got[~has]).all()
+            assert np.allclose(got[has], truth[c].to_numpy()[row[has]], rtol=1e-6, equal_nan=True), c
+    # 再加一次是替换，不是重复。
+    assert call("add", path, "--metadata", data / table)["cells"][0]["metadata"] == layer["metadata"]
+    r = call("cells", path, "--bbox", "100,100,140,140")
+    i = r["columns"].index("total_umis")
+    assert r["rows"] and all(q[i] == truth.total_umis[index_of(q[0])] for q in r["rows"])
+    print(f"{name:11} metadata ok")
+
+check_metadata("stereo_gem", "stereo.obs.csv", lambda i: int(i) - 1)
+check_metadata("visium_hd", "hd.obs.tsv.gz", lambda i: int(i) - 1)
+check_metadata("xenium", "xenium.obs.parquet", lambda i: int(i[4:-2]))
+
+# 标记组的 UMI 等于各基因之和。
+png = data / "sets.png"
+one = call("render", data / "stereo_gem.isov", "--genes", "CD3D,TRAC", "-o", png)["genes"]
+both = call("render", data / "stereo_gem.isov", "--markers", "T cell: TRAC, CD3D", "-o", png)["genes"]
+assert both == [{"marker_set": "T cell", "genes": ["CD3D", "TRAC"], "color": one[0]["color"], "umi_in_view": sum(g["umi_in_view"] for g in one)}], both
+
 # 面向 agent 的约定：错误是带稳定错误码的 JSON，退出码可区分。
 def error(*args, code, exit_code):
     p = run(*args, ok=False)
@@ -140,6 +180,9 @@ error("query", f, code="invalid_arguments", exit_code=2)
 error("cells", f, "--bbox", "5,5,1,1", code="invalid_box", exit_code=3)
 error("import", data / "stereo.gem.gz", "-o", f, code="output_exists", exit_code=3)
 error("import", data / "xenium", "-o", data / "x.isov", "--image", data / "ssdna.tif", code="missing_pixel_size", exit_code=3)
+error("add", data / "xenium.isov", "--metadata", data / "stereo.obs.csv", code="metadata_no_match", exit_code=3)
+error("add", data / "bmk.isov", "--metadata", data / "stereo.obs.csv", code="layer_not_found", exit_code=3)
+error("add", f, "--metadata", data / "stereo.obs.csv", "--metadata-layer", "nope", code="layer_not_found", exit_code=3)
 assert not list(data.glob("*.partial")), "失败后留下了临时文件"
 assert call("info", data / "hd")["import_command"][0] == "isov"
 assert call("query", f, "--genes", "EPCAM", "--limit", 5)["truncated"] is True

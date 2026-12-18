@@ -117,7 +117,7 @@ fn parquet_columns(path: &Path) -> Result<Vec<String>> {
     Ok(b.schema().fields().iter().map(|f| f.name().clone()).collect())
 }
 
-fn find(header: &[String], names: &[&str]) -> Option<usize> {
+pub fn find(header: &[String], names: &[&str]) -> Option<usize> {
     names.iter().find_map(|n| header.iter().position(|h| h.eq_ignore_ascii_case(n)))
 }
 
@@ -191,7 +191,7 @@ pub fn rows(
     Ok(())
 }
 
-/// 固定容量的列数组，避免每行分配。
+/// 固定容量的列数组，避免每行分配。一次最多读 8 列。
 struct Cells<'a>([Cell<'a>; 8], usize);
 
 impl<'a> FromIterator<Cell<'a>> for Cells<'a> {

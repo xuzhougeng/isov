@@ -8,14 +8,16 @@ use anyhow::Result;
 use eframe::egui::{self, Color32, RichText};
 use isov_core::lang::tr;
 use isov_core::{Cancelled, Problem, Progress};
-use isov_import::{Detected, Job, Layer, Notes, Placement};
+use isov_import::{Detected, Job, Layer, Metadata, Notes, Placement};
 
 const IMAGES: &[&str] = &["tif", "tiff", "png", "jpg", "jpeg"];
+const TABLES: &[&str] = &["csv", "tsv", "txt", "gz", "parquet"];
 const CELLS: &[&str] = &["tif", "tiff", "geojson", "json", "gef", "csv", "parquet", "gz"];
 
 enum Target {
     New { input: Option<PathBuf>, found: Option<Result<Detected, Problem>>, output: Option<PathBuf> },
-    Add(PathBuf),
+    /// 文件，以及正在看的边界图层。
+    Add(PathBuf, Option<String>),
 }
 
 struct Running {
@@ -30,6 +32,7 @@ pub struct Dialog {
     pitch_um: f64,
     image: Option<PathBuf>,
     cells: Option<PathBuf>,
+    metadata: Option<PathBuf>,
     manual: bool,
     um_per_px: f64,
     offset_um: [f64; 2],
@@ -56,6 +59,7 @@ impl Dialog {
             pitch_um: isov_import::BMK_S3000_PITCH_UM,
             image: None,
             cells: None,
+            metadata: None,
             manual: false,
             um_per_px: 0.5,
             offset_um: [0.0; 2],
@@ -73,8 +77,8 @@ impl Dialog {
     }
 
     /// 给已打开的文件追加图层。
-    pub fn add(file: PathBuf) -> Self {
-        Self::with(Target::Add(file))
+    pub fn add(file: PathBuf, layer: Option<String>) -> Self {
+        Self::with(Target::Add(file, layer))
     }
 
     fn set_input(&mut self, path: PathBuf) {
@@ -97,12 +101,23 @@ impl Dialog {
         self.cells = Some(path);
     }
 
+    #[cfg(test)]
+    pub fn set_metadata(&mut self, path: PathBuf) {
+        self.metadata = Some(path);
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         let placement = self.manual.then_some(Placement { um_per_px: self.um_per_px, offset_um: self.offset_um });
         let layer = |p: &Option<PathBuf>| -> Vec<Layer> {
             p.iter().map(|p| Layer { placement, ..Layer::new(p.clone()) }).collect()
         };
         let (images, cells) = (layer(&self.image), layer(&self.cells));
+        // 同时添加的边界优先，否则对应正在看的那个。
+        let current = match &self.target {
+            Target::Add(_, layer) if cells.is_empty() => layer.clone(),
+            _ => None,
+        };
+        let metadata: Vec<Metadata> = self.metadata.iter().map(|p| Metadata { path: p.clone(), layer: current.clone() }).collect();
         let state = Arc::new(Mutex::new((String::new(), 0.0)));
         let cancel = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
@@ -117,15 +132,15 @@ impl Dialog {
         let work: Box<dyn FnOnce() -> Result<Notes> + Send> = match &self.target {
             Target::New { input: Some(input), output: Some(output), .. } => {
                 let mut job = Job::new(input.clone(), output.clone());
-                (job.images, job.cells, job.pitch_um) = (images, cells, self.pitch_um);
+                (job.images, job.cells, job.metadata, job.pitch_um) = (images, cells, metadata, self.pitch_um);
                 job.sample = Some(self.sample.trim().to_owned()).filter(|s| !s.is_empty());
                 // 保存位置由系统对话框选定，覆盖与否已在那里确认。
                 job.overwrite = true;
                 Box::new(move || isov_import::run(&job, &progress))
             }
-            Target::Add(file) => {
+            Target::Add(file, _) => {
                 let file = file.clone();
-                Box::new(move || isov_import::add_layers(&file, &images, &cells, &progress))
+                Box::new(move || isov_import::add_layers(&file, &images, &cells, &metadata, &progress))
             }
             _ => return,
         };
@@ -146,7 +161,7 @@ impl Dialog {
                 Some(Ok(notes)) => {
                     let file = match &self.target {
                         Target::New { output, .. } => output.clone().unwrap_or_default(),
-                        Target::Add(f) => f.clone(),
+                        Target::Add(f, _) => f.clone(),
                     };
                     return Outcome::Done(file, notes);
                 }
@@ -165,7 +180,7 @@ impl Dialog {
             ui.set_width(520.0);
             ui.heading(match self.target {
                 Target::New { .. } => tr("导入数据", "Import data"),
-                Target::Add(_) => tr("添加染色图或细胞边界", "Add a stain image or cell boundaries"),
+                Target::Add(..) => tr("添加染色图、细胞边界或 metadata", "Add a stain image, cell boundaries or metadata"),
             });
             ui.add_space(8.0);
             if let Some(r) = &self.running {
@@ -189,11 +204,11 @@ impl Dialog {
             ui.horizontal(|ui| {
                 let ready = match &self.target {
                     Target::New { found, output, .. } => matches!(found, Some(Ok(_))) && output.is_some(),
-                    Target::Add(_) => self.image.is_some() || self.cells.is_some(),
+                    Target::Add(..) => self.image.is_some() || self.cells.is_some() || self.metadata.is_some(),
                 };
                 let label = match self.target {
                     Target::New { .. } => tr("开始导入", "Import"),
-                    Target::Add(_) => tr("添加", "Add"),
+                    Target::Add(..) => tr("添加", "Add"),
                 };
                 if ui.add_enabled(ready, primary(label)).clicked() {
                     self.start(ui.ctx());
@@ -274,6 +289,12 @@ impl Dialog {
             if usable {
                 choose(ui, tr("染色图", "Stain image"), IMAGES, &mut self.image);
                 choose(ui, tr("细胞边界", "Cell boundaries"), CELLS, &mut self.cells);
+                choose(ui, tr("细胞 metadata", "Cell metadata"), TABLES, &mut self.metadata);
+                if self.metadata.is_some() {
+                    ui.label("");
+                    ui.weak(tr("每行一个细胞，用 cell_id 列对应细胞边界", "One row per cell; the cell_id column matches the boundaries"));
+                    ui.end_row();
+                }
                 ui.label("");
                 ui.checkbox(&mut self.manual, tr("手动指定图像位置", "Set the image position manually"));
                 ui.end_row();

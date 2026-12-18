@@ -1,7 +1,6 @@
 //! GPU 资源与绘制。瓦片在工作线程里直接上传，界面线程只提交绘制命令。
 
 use std::num::NonZeroU64;
-use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui_wgpu::{self, wgpu};
@@ -28,13 +27,25 @@ pub enum Shape {
     Points(wgpu::Buffer, u32),
     Image(wgpu::BindGroup),
     Lines(wgpu::Buffer, u32),
+    /// 按色表填色的三角形。
+    Fill(wgpu::Buffer, u32),
+    /// 按色表填色的圆点，每个细胞一个。
+    Dots(wgpu::Buffer, u32),
+}
+
+/// 细胞填色的顶点：位置，以及在色表里的位置。
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CellVertex {
+    pub at: [f32; 2],
+    pub slot: u32,
 }
 
 pub struct Command {
     pub shape: Shape,
     pub uniform: Uniform,
-    /// 画布内的裁剪区域（物理像素），`None` 表示整个画布。
-    pub clip: Option<[f32; 4]>,
+    /// 填色用的 256 色表。
+    pub lut: Option<wgpu::BindGroup>,
 }
 
 pub struct Gpu {
@@ -43,6 +54,8 @@ pub struct Gpu {
     points: wgpu::RenderPipeline,
     images: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
+    fill: wgpu::RenderPipeline,
+    dots: wgpu::RenderPipeline,
     uniform_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -96,7 +109,12 @@ impl Gpu {
                 bind_group_layouts: &groups,
                 immediate_size: 0,
             });
-            let instance = wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Instance, attributes };
+            // 多边形按三角形逐顶点给出，其余图元是每个实例一个四边形。
+            let (step_mode, topology) = match name {
+                "fill" => (wgpu::VertexStepMode::Vertex, wgpu::PrimitiveTopology::TriangleList),
+                _ => (wgpu::VertexStepMode::Instance, wgpu::PrimitiveTopology::TriangleStrip),
+            };
+            let instance = wgpu::VertexBufferLayout { array_stride: stride, step_mode, attributes };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(name),
                 layout: Some(&layout),
@@ -106,7 +124,7 @@ impl Gpu {
                     compilation_options: Default::default(),
                     buffers: if stride > 0 { std::slice::from_ref(&instance) } else { &[] },
                 },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                primitive: wgpu::PrimitiveState { topology, ..Default::default() },
                 depth_stencil: None,
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
@@ -127,6 +145,8 @@ impl Gpu {
         let points = pipeline("point", 8, &wgpu::vertex_attr_array![0 => Uint16x2, 1 => Uint32], false);
         let lines = pipeline("line", 16, &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2], false);
         let images = pipeline("image", 0, &[], true);
+        let cell = wgpu::vertex_attr_array![0 => Float32x2, 1 => Uint32];
+        let (fill, dots) = (pipeline("fill", 12, &cell, true), pipeline("dot", 12, &cell, true));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -138,6 +158,8 @@ impl Gpu {
             points,
             images,
             lines,
+            fill,
+            dots,
             uniform_layout,
             texture_layout,
             device,
@@ -162,8 +184,24 @@ impl Gpu {
         Shape::Lines(self.vertices(bytemuck::cast_slice(segments)), segments.len() as u32)
     }
 
+    pub fn upload_fill(&self, vertices: &[CellVertex]) -> Shape {
+        Shape::Fill(self.vertices(bytemuck::cast_slice(vertices)), vertices.len() as u32)
+    }
+
+    pub fn upload_dots(&self, cells: &[CellVertex]) -> Shape {
+        Shape::Dots(self.vertices(bytemuck::cast_slice(cells)), cells.len() as u32)
+    }
+
+    pub fn upload_lut(&self, colors: &[[u8; 4]; 256]) -> wgpu::BindGroup {
+        self.texture(256, 1, 4, colors.as_flattened())
+    }
+
     /// `channels` 为 1 或 4。
     pub fn upload_texture(&self, width: u32, height: u32, channels: u32, data: &[u8]) -> Shape {
+        Shape::Image(self.texture(width, height, channels, data))
+    }
+
+    fn texture(&self, width: u32, height: u32, channels: u32, data: &[u8]) -> wgpu::BindGroup {
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let texture = self.device.create_texture_with_data(
             &self.queue,
@@ -181,7 +219,7 @@ impl Gpu {
             data,
         );
         let view = texture.create_view(&Default::default());
-        Shape::Image(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.texture_layout,
             entries: &[
@@ -191,7 +229,7 @@ impl Gpu {
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
-        }))
+        })
     }
 
     /// 把一帧的绘制命令打包成 egui 回调。
@@ -237,39 +275,28 @@ impl egui_wgpu::CallbackTrait for Frame {
         pass: &mut wgpu::RenderPass<'static>,
         _: &egui_wgpu::CallbackResources,
     ) {
-        let canvas = info.viewport_in_pixels();
-        let visible = info.clip_rect_in_pixels();
-        let full = [visible.left_px, visible.top_px, visible.width_px, visible.height_px];
+        // 裁剪区域和视口在调用前已由 egui 设好。
+        if info.clip_rect_in_pixels().width_px <= 0 || info.clip_rect_in_pixels().height_px <= 0 {
+            return;
+        }
         for (i, c) in self.commands.iter().enumerate() {
-            let scissor = match c.clip {
-                None => Some(full),
-                Some(r) => {
-                    let side = |at: i32, origin: i32, lo: f32, hi: f32, len: i32| -> Range<i32> {
-                        (origin + lo.round() as i32).max(at)..(origin + hi.round() as i32).min(at + len)
-                    };
-                    let x = side(full[0], canvas.left_px, r[0], r[2], full[2]);
-                    let y = side(full[1], canvas.top_px, r[1], r[3], full[3]);
-                    (!x.is_empty() && !y.is_empty()).then(|| [x.start, y.start, x.end - x.start, y.end - y.start])
-                }
-            };
-            let Some([x, y, w, h]) = scissor else { continue };
-            if w <= 0 || h <= 0 {
-                continue;
-            }
-            pass.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
-            let (pipeline, instances) = match &c.shape {
-                Shape::Points(_, n) => (&self.gpu.points, *n),
-                Shape::Lines(_, n) => (&self.gpu.lines, *n),
-                Shape::Image(_) => (&self.gpu.images, 1),
+            let gpu = &self.gpu;
+            let (pipeline, buffer, texture, vertices, instances) = match &c.shape {
+                Shape::Points(b, n) => (&gpu.points, Some(b), None, 4, *n),
+                Shape::Lines(b, n) => (&gpu.lines, Some(b), None, 4, *n),
+                Shape::Image(g) => (&gpu.images, None, Some(g), 4, 1),
+                Shape::Fill(b, n) => (&gpu.fill, Some(b), c.lut.as_ref(), *n, 1),
+                Shape::Dots(b, n) => (&gpu.dots, Some(b), c.lut.as_ref(), 4, *n),
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.uniforms, &[i as u32 * STRIDE as u32]);
-            match &c.shape {
-                Shape::Points(b, _) | Shape::Lines(b, _) => pass.set_vertex_buffer(0, b.slice(..)),
-                Shape::Image(g) => pass.set_bind_group(1, g, &[]),
+            if let Some(b) = buffer {
+                pass.set_vertex_buffer(0, b.slice(..));
             }
-            pass.draw(0..4, 0..instances);
+            if let Some(g) = texture {
+                pass.set_bind_group(1, g, &[]);
+            }
+            pass.draw(0..vertices, 0..instances);
         }
-        pass.set_scissor_rect(full[0] as u32, full[1] as u32, full[2].max(0) as u32, full[3].max(0) as u32);
     }
 }

@@ -17,6 +17,7 @@ crossbeam-channel = "0.5.17"
 eframe = { version = "0.35.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
 rfd = "0.18.0"
 sys-locale = "0.3.2"
+earcut = "0.4.12"
 
 [dev-dependencies]
 egui_kittest = { version = "0.35.0", features = ["wgpu", "eframe"] }

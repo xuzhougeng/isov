@@ -1,4 +1,5 @@
-// 三种图元共用一个 uniform：点（表达）、贴图（图像和总表达）、线段（细胞边界）。
+// 几种图元共用一个 uniform：点（表达）、贴图（图像和总表达）、线段（细胞边界）、
+// 填色（细胞 metadata：放大时是多边形，看全片时每个细胞一个圆点）。
 // 位置以画布左上角为原点，单位是物理像素。
 
 struct Draw {
@@ -7,8 +8,9 @@ struct Draw {
     basis_y: vec2f,
     canvas: vec2f,
     color: vec4f,
+    // 贴图：纹理范围    点：只画这个范围内的格子 [x0, y0, x1, y1)
     uv: vec4f,
-    // 点：半径、满量程、是否圆形    贴图：模式、增益    线：半宽
+    // 点：半径、满量程、是否圆形    贴图：模式、增益    线：半宽    细胞圆点：半径
     params: vec4f,
 }
 
@@ -39,7 +41,15 @@ struct Point {
 fn point_vs(@builtin(vertex_index) i: u32, @location(0) bin: vec2u, @location(1) count: u32) -> Point {
     var out: Point;
     out.offset = (corner(i) * 2.0 - 1.0) * (d.params.x + 1.0);
-    out.pos = place(to_px(vec2f(bin) + 0.5) + out.offset);
+    // 切片旋转时，方形的捕获点跟着转。
+    let right = normalize(d.basis_x);
+    let turned = right * out.offset.x + vec2f(-right.y, right.x) * out.offset.y;
+    out.pos = place(to_px(vec2f(bin) + 0.5) + turned);
+    let at = vec2f(bin);
+    if any(at + 1.0 <= d.uv.xy) || any(at >= d.uv.zw) {
+        // 四个角落在同一处，什么也不画。
+        out.pos = vec4f(2.0, 2.0, 0.0, 1.0);
+    }
     // 与 isov_core::display::intensity 保持一致。
     out.alpha = 0.45 + 0.55 * sqrt(min(f32(count) / d.params.y, 1.0));
     return out;
@@ -112,4 +122,36 @@ fn line_vs(@builtin(vertex_index) i: u32, @location(0) a: vec2f, @location(1) b:
 fn line_fs(p: Line) -> @location(0) vec4f {
     let a = clamp(d.params.x + 0.5 - abs(p.across), 0.0, 1.0) * d.color.a;
     return vec4f(d.color.rgb * a, a);
+}
+
+// 细胞填色。slot 是 256 色表里的位置，隐藏的分类在表里是全透明。
+struct Cell {
+    @builtin(position) pos: vec4f,
+    @location(0) offset: vec2f,
+    @location(1) @interpolate(flat) slot: u32,
+}
+
+@vertex
+fn fill_vs(@location(0) at: vec2f, @location(1) slot: u32) -> Cell {
+    return Cell(place(to_px(at)), vec2f(0.0), slot);
+}
+
+@fragment
+fn fill_fs(p: Cell) -> @location(0) vec4f {
+    let c = textureLoad(tex, vec2u(p.slot, 0u), 0);
+    let a = c.a * d.color.a;
+    return vec4f(c.rgb * a, a);
+}
+
+@vertex
+fn dot_vs(@builtin(vertex_index) i: u32, @location(0) at: vec2f, @location(1) slot: u32) -> Cell {
+    let offset = (corner(i) * 2.0 - 1.0) * (d.params.x + 1.0);
+    return Cell(place(to_px(at) + offset), offset, slot);
+}
+
+@fragment
+fn dot_fs(p: Cell) -> @location(0) vec4f {
+    let c = textureLoad(tex, vec2u(p.slot, 0u), 0);
+    let a = clamp(d.params.x + 0.5 - length(p.offset), 0.0, 1.0) * c.a * d.color.a;
+    return vec4f(c.rgb * a, a);
 }
