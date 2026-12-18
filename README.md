@@ -21,6 +21,9 @@
 染色图：TIFF（第一页）、PNG、JPEG。细胞边界：标签或二值 mask、GeoJSON、cellbin GEF、顶点表。
 **不支持 JPEG2000 压缩的 TIFF**，需要先另存为其他压缩方式。
 
+细胞 metadata：csv、tsv（可 gzip）或 parquet，每行一个细胞，用 `cell_id` 列（或 `barcode`、没有列名的行名列）
+对应细胞边界。scanpy 的 `adata.obs.to_csv("obs.csv")` 可以直接用。
+
 ## 安装
 
 不需要 Python、Conda、命令行或其他软件。从 [Releases](https://github.com/xuzhougeng/isov/releases) 下载：
@@ -46,11 +49,21 @@ Windows 版是交叉编译的，还没有在真机上验证。Intel 芯片的 Ma
 | 移动 | 拖动，或触控板双指滑动 |
 | 缩放 | 滚轮、双指捏合、双击、`+` `-` |
 | 回到全片 | `F` |
-| 临时隐藏边界 | 按住空格 |
+| 旋转切片 | 左上角输入角度，按住 Shift 拖动，或触控板双指旋转 |
+| 临时隐藏边界和着色 | 按住空格 |
 | 查看细胞编号 | 指针移到细胞上 |
 | 分清空白是没测到还是没有捕获点 | 指针移到空白处（Visium HD、百创；其他平台没有捕获点清单） |
 
 基因名可以用逗号分隔，一次粘贴多个。左下角会说明当前看到的是原始分辨率，还是合并后的表达。
+
+**标记组**：单个基因太稀疏时，把一类细胞的几个 marker 合成一组，显示为一个颜色。点“新建标记组…”，
+或在基因框里输入 `小胶质细胞: Csf1r, Cx3cr1, Tmem119`。同一位置的 UMI 会加在一起。标记组只在这次打开期间有效，不写进文件。
+
+**细胞 metadata**：点“添加染色图、边界或 metadata…”导入后，选一列给细胞着色。细胞类型、聚类等按分类着色，
+点图例可以隐藏某一类；总 UMI、基因数等按连续数值着色，颜色范围取 2%–98% 分位。
+整数列会自动判断是聚类编号还是计数，判断错了可以用“按分类显示”切换。
+
+旋转只影响显示，坐标始终是文件里的微米。
 
 ## 给 agent 用
 
@@ -69,11 +82,23 @@ isov import raw_data/ -o s.isov --image dapi.tif --cells mask.tif
 isov render s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80 -o roi.png
 ```
 
+```bash
+isov add s.isov --metadata obs.csv
+```
+
+```bash
+isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --markers 'Epithelium:EPCAM,KRT8' -o sets.png
+```
+
+`isov info` 列出已有的 metadata，`isov cells` 给出每个细胞的值。
+
 `isov info` 遇到原始数据时，会直接给出可执行的导入命令。需要人来判断时，把同一位置交给界面：
 
 ```bash
 isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
 ```
+
+界面还接受 `--markers`、`--color-by 列名` 和 `--rotate 角度`。`isov render` 暂时不画 metadata 着色，也不旋转。
 
 ## 性能
 

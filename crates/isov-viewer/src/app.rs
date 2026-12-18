@@ -7,13 +7,15 @@ use anyhow::{Context, Result};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use eframe::egui_wgpu;
 use isov_core::lang::tr;
+use isov_core::markers::{split_genes, split_set};
+use isov_core::metadata::Legend;
 use isov_core::{Capture, Problem, IsovFile, SpotShape, display};
 
 use crate::Start;
-use crate::canvas::{self, Camera, GeneLayer, Hover, Layers, Shown};
+use crate::canvas::{self, Camera, CellColors, GeneLayer, Hover, Layers, Shown};
 use crate::gpu::Gpu;
 use crate::import::{Dialog, Outcome, primary};
-use crate::tiles::Tiles;
+use crate::tiles::{Column, Tiles};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x1F, 0x5F, 0xBF);
 const BACKGROUND: Color32 = Color32::from_rgb(display::BACKGROUND[0], display::BACKGROUND[1], display::BACKGROUND[2]);
@@ -22,6 +24,9 @@ struct Session {
     tiles: Tiles,
     layers: Layers,
     camera: Option<Camera>,
+    /// 切片转过的角度，度，顺时针，-180 到 180。
+    angle: f64,
+    editor: Option<Editor>,
     query: String,
     unknown: Vec<String>,
     next_color: usize,
@@ -29,6 +34,18 @@ struct Session {
     /// 打开后要去的位置和视野高度。
     goto: Option<([f64; 2], f64)>,
 }
+
+/// 正在新建或修改的标记组。
+struct Editor {
+    /// 修改已有的图层；`None` 是新建。
+    layer: Option<usize>,
+    name: String,
+    genes: String,
+    error: Option<String>,
+}
+
+/// 左侧面板的宽度。
+const PANEL: f32 = 272.0;
 
 pub struct App {
     gpu: Arc<Gpu>,
@@ -202,6 +219,24 @@ impl App {
             app.open(path, &cc.egui_ctx);
             if let Some(s) = &mut app.session {
                 s.add_genes(&start.genes.join(","));
+                let mut unknown = std::mem::take(&mut s.unknown);
+                for m in &start.markers {
+                    s.add_genes(m);
+                    unknown.append(&mut s.unknown);
+                }
+                s.unknown = unknown;
+                s.angle = wrap_degrees(start.rotate);
+                if let Some(name) = &start.color_by {
+                    let layer = s.layers.cells.unwrap_or(0);
+                    let columns = if s.layers.cells.is_some() { s.tiles.columns(layer) } else { &[] };
+                    match columns.iter().position(|c| c.eq_ignore_ascii_case(name)) {
+                        Some(i) => s.color_by(Some(Column { layer, index: i as u32, flipped: false })),
+                        None => {
+                            let title = tr("没有这一列 metadata", "No such metadata column");
+                            app.message = Some((format!("{title}: {name}"), columns.join(", ")));
+                        }
+                    }
+                }
                 s.goto = start.center.map(|c| (c, start.size.unwrap_or(100.0)));
             }
         }
@@ -244,6 +279,13 @@ impl App {
                         new.camera = old.camera;
                         new.next_color = old.next_color;
                         new.layers.genes = old.layers.genes;
+                        new.angle = old.angle;
+                        // 只加了染色图或 metadata 时，仍然看原来那个边界。
+                        let names = (&old.tiles.file().segmentations, &new.tiles.file().segmentations);
+                        if names.0.len() == names.1.len() {
+                            let name = old.layers.cells.map(|i| &names.0[i as usize]);
+                            new.layers.cells = name.and_then(|n| names.1.iter().position(|m| m == n)).map(|i| i as u32);
+                        }
                     }
                     if !notes.is_empty() {
                         self.message = Some((tr("导入完成", "Import finished").into(), notes.join("\n")));
@@ -310,7 +352,7 @@ impl eframe::App for App {
             // 在 begin_frame 之前：此时 idle 说的是上一帧画出来时是否完整。
             if let Some(b) = &mut self.bench {
                 ctx.request_repaint();
-                let size = (ctx.content_rect().size() - Vec2::new(272.0, 0.0)) * ctx.pixels_per_point();
+                let size = (ctx.content_rect().size() - Vec2::new(PANEL, 0.0)) * ctx.pixels_per_point();
                 b.canvas = [size.x as u32, size.y as u32];
                 if b.step(s) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -318,7 +360,7 @@ impl eframe::App for App {
                 }
             }
             s.tiles.begin_frame();
-            let panel = egui::Panel::left("layers").resizable(false).exact_size(272.0);
+            let panel = egui::Panel::left("layers").resizable(false).exact_size(PANEL);
             panel.frame(egui::Frame::side_top_panel(ui.style()).inner_margin(14)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     open = ui.button(tr("打开…", "Open…")).clicked();
@@ -329,6 +371,7 @@ impl eframe::App for App {
             });
             egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND)).show(ui, |ui| s.canvas(ui, &self.gpu));
             s.tiles.end_frame();
+            s.edit_markers(&ctx);
             if let Some(e) = s.tiles.error.take() {
                 self.message = Some((tr("读取数据出错", "Failed to read the data").into(), e));
             }
@@ -358,7 +401,9 @@ impl eframe::App for App {
             self.dialog = Some(Dialog::new(None));
         }
         if add && let Some(s) = &self.session {
-            self.dialog = Some(Dialog::add(s.tiles.file().path().to_owned()));
+            let file = s.tiles.file();
+            let layer = s.layers.cells.map(|i| file.segmentations[i as usize].clone());
+            self.dialog = Some(Dialog::add(file.path().to_owned(), layer));
         }
         self.dialogs(&ctx);
         self.take_screenshot(&ctx);
@@ -375,6 +420,35 @@ fn thousands(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// 折算到 -180（不含）到 180 度。
+fn wrap_degrees(d: f64) -> f64 {
+    180.0 - (180.0 - d).rem_euclid(360.0)
+}
+
+/// 图例上的数值：大数不带小数，小数保留三位有效数字。
+fn short_number(v: f32) -> String {
+    let a = v.abs();
+    if a >= 1000.0 || v.fract() == 0.0 {
+        let n = thousands(a.round() as u64);
+        if v < 0.0 { format!("-{n}") } else { n }
+    } else {
+        let digits = (2 - a.max(1e-6).log10().floor() as i32).clamp(0, 6) as usize;
+        format!("{v:.digits$}")
+    }
+}
+
+/// 图层前面的彩色圆点，空心表示隐藏。返回是否点了它。
+fn color_dot(ui: &mut egui::Ui, [r, g, b]: [u8; 3], on: bool, label: &str) -> bool {
+    let (rect, dot) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+    if on {
+        ui.painter().circle(rect.center(), 6.5, Color32::from_rgb(r, g, b), Stroke::new(1.0, Color32::from_black_alpha(90)));
+    } else {
+        ui.painter().circle_stroke(rect.center(), 6.0, Stroke::new(1.5, Color32::GRAY));
+    }
+    dot.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
+    dot.clicked()
 }
 
 /// 成像平台数的是转录本，测序平台数的是 UMI。
@@ -395,11 +469,14 @@ impl Session {
             image_opacity: 0.8,
             image_gain: 1.0,
             cells: (!file.segmentations.is_empty()).then_some(0),
+            colors: None,
         };
         Ok(Self {
             tiles: Tiles::new(file, gpu, ctx)?,
             layers,
             camera: None,
+            angle: 0.0,
+            editor: None,
             query: String::new(),
             unknown: Vec::new(),
             next_color: 0,
@@ -408,20 +485,37 @@ impl Session {
         })
     }
 
-    /// 接受用逗号、空格或换行分隔的多个基因名。
+    /// 接受用逗号、空格或换行分隔的多个基因名；`名称: 基因, 基因` 是一个标记组。
     fn add_genes(&mut self, text: &str) {
-        self.unknown.clear();
-        for name in text.split([',', '，', '、', ';', ' ', '\n', '\t']).map(str::trim).filter(|s| !s.is_empty()) {
-            match self.tiles.file().find_gene(name) {
-                Some(g) => self.add_gene(g),
-                None => self.unknown.push(name.to_owned()),
+        if let Some((name, genes)) = split_set(text) {
+            let genes = self.find_genes(genes);
+            if !genes.is_empty() {
+                self.add_layer(Some(name.to_owned()), genes);
             }
+            return;
+        }
+        for g in self.find_genes(text) {
+            self.add_layer(None, vec![g]);
         }
     }
 
-    fn add_gene(&mut self, gene: u32) {
-        if let Some(l) = self.layers.genes.iter_mut().find(|l| l.gene == gene) {
-            l.visible = true;
+    /// 找不到的名字记在 `unknown` 里。
+    fn find_genes(&mut self, text: &str) -> Vec<u32> {
+        self.unknown.clear();
+        let mut found = Vec::new();
+        for name in split_genes(text) {
+            match self.tiles.file().find_gene(name) {
+                Some(g) if found.contains(&g) => {}
+                Some(g) => found.push(g),
+                None => self.unknown.push(name.to_owned()),
+            }
+        }
+        found
+    }
+
+    fn add_layer(&mut self, name: Option<String>, genes: Vec<u32>) {
+        if let Some(l) = self.layers.genes.iter_mut().find(|l| l.name == name && (name.is_some() || l.genes == genes)) {
+            (l.genes, l.visible) = (genes, true);
             return;
         }
         // 优先用没人用的颜色，这样删掉再加不会撞色。
@@ -429,7 +523,12 @@ impl Session {
         let free = (0..n).find(|c| self.layers.genes.iter().all(|l| l.color != *c));
         let color = free.unwrap_or(self.next_color % n);
         self.next_color += 1;
-        self.layers.genes.push(GeneLayer { gene, color, visible: true });
+        self.layers.genes.push(GeneLayer { name, genes, color, visible: true });
+    }
+
+    fn color_by(&mut self, column: Option<Column>) {
+        let opacity = self.layers.colors.as_ref().map_or(0.6, |c| c.opacity);
+        self.layers.colors = column.map(|column| CellColors { column, opacity, hidden: Default::default(), lut: None });
     }
 
     /// 返回是否点了“添加图层”。
@@ -446,11 +545,25 @@ impl Session {
             other => other,
         };
         ui.weak(format!("{platform} · {w:.1} × {h:.1} mm"));
+        ui.horizontal(|ui| {
+            ui.label(tr("旋转", "Rotate")).on_hover_text(tr("也可以按住 Shift 拖动画布", "Or hold Shift and drag the canvas"));
+            let drag = egui::DragValue::new(&mut self.angle).range(-180.0..=180.0).speed(0.5).max_decimals(1).suffix("°");
+            ui.add(drag).on_hover_text(tr("左右拖动，或点击后输入角度", "Drag sideways, or click to type an angle"));
+            if ui.button("+90°").clicked() {
+                self.angle = wrap_degrees(self.angle + 90.0);
+            }
+            if self.angle != 0.0 && ui.button(tr("归零", "Reset")).clicked() {
+                self.angle = 0.0;
+            }
+        });
         ui.separator();
 
         ui.label(RichText::new(tr("基因", "Genes")).strong());
         self.gene_search(ui);
         self.gene_list(ui);
+        if ui.button(tr("新建标记组…", "New marker set…")).on_hover_text(tr("一组基因合在一起，显示为一个颜色", "Several genes shown together in one color")).clicked() {
+            self.editor = Some(Editor { layer: None, name: String::new(), genes: String::new(), error: None });
+        }
         if !self.layers.genes.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(tr("点大小", "Dot size"));
@@ -485,16 +598,168 @@ impl Session {
             let mut on = self.layers.cells == Some(i as u32);
             if ui.checkbox(&mut on, name).changed() {
                 self.layers.cells = on.then_some(i as u32);
+                // metadata 属于某一个边界图层。
+                self.layers.colors = None;
             }
         }
         if self.layers.cells.is_some() {
-            ui.weak(tr("按住空格可临时隐藏边界", "Hold Space to hide boundaries"));
+            ui.weak(tr("按住空格可临时隐藏边界和着色", "Hold Space to hide boundaries and colors"));
         } else if file.segmentations.is_empty() {
             ui.weak(tr("这个文件还没有细胞边界", "This file has no cell boundaries yet"));
         }
         ui.add_space(6.0);
-        add |= ui.button(tr("添加染色图或边界…", "Add stain or boundaries…")).clicked();
+        add |= ui.button(tr("添加染色图、边界或 metadata…", "Add stain, boundaries, metadata…")).clicked();
+        // 图例可能很长，放在最后。
+        if let Some(layer) = self.layers.cells {
+            ui.separator();
+            self.metadata(ui, layer);
+        }
         add
+    }
+
+    /// 选择一列 metadata 给细胞着色，以及它的图例。
+    fn metadata(&mut self, ui: &mut egui::Ui, layer: u32) {
+        ui.label(RichText::new(tr("细胞 metadata", "Cell metadata")).strong());
+        let names = self.tiles.columns(layer);
+        if names.is_empty() {
+            ui.weak(tr("这个边界还没有 metadata", "These cells have no metadata yet"));
+            return;
+        }
+        let none = tr("不着色", "No coloring");
+        let old = self.layers.colors.as_ref().map(|c| c.column.index as usize);
+        let mut picked = old;
+        let combo = egui::ComboBox::from_id_salt("metadata").width(ui.available_width()).truncate();
+        combo.selected_text(old.map_or(none, |i| &names[i])).show_ui(ui, |ui| {
+            ui.selectable_value(&mut picked, None, none);
+            for (i, n) in names.iter().enumerate() {
+                ui.selectable_value(&mut picked, Some(i), n);
+            }
+        });
+        if picked != old {
+            self.color_by(picked.map(|i| Column { layer, index: i as u32, flipped: false }));
+        }
+        let Some(colors) = &mut self.layers.colors else { return };
+        ui.horizontal(|ui| {
+            ui.label(tr("不透明度", "Opacity"));
+            ui.add(egui::Slider::new(&mut colors.opacity, 0.05..=1.0).show_value(false));
+        });
+        let Some(data) = self.tiles.coloring(colors.column) else {
+            ui.spinner();
+            return;
+        };
+        let mut category = data.values.is_category();
+        if data.convertible && ui.checkbox(&mut category, tr("按分类显示", "Show as categories")).changed() {
+            let column = Column { flipped: !colors.column.flipped, ..colors.column };
+            self.color_by(Some(column));
+            return;
+        }
+        match &data.legend {
+            Legend::Range([lo, hi]) => {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), Sense::hover());
+                let mut mesh = egui::Mesh::default();
+                for i in 0..=32u32 {
+                    let t = i as f32 / 32.0;
+                    let [r, g, b] = display::sequential_color(t);
+                    for y in [rect.top(), rect.bottom()] {
+                        mesh.colored_vertex(Pos2::new(rect.left() + rect.width() * t, y), Color32::from_rgb(r, g, b));
+                    }
+                    if i > 0 {
+                        mesh.add_triangle(i * 2 - 2, i * 2 - 1, i * 2);
+                        mesh.add_triangle(i * 2 - 1, i * 2, i * 2 + 1);
+                    }
+                }
+                ui.painter().add(mesh);
+                ui.horizontal(|ui| {
+                    ui.weak(format!("≤ {}", short_number(*lo)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(format!("≥ {}", short_number(*hi))));
+                });
+            }
+            Legend::Labels(labels) => {
+                ui.horizontal(|ui| {
+                    if ui.button(tr("全部显示", "Show all")).clicked() {
+                        colors.hidden.clear();
+                        colors.lut = None;
+                    }
+                    if ui.button(tr("全部隐藏", "Hide all")).clicked() {
+                        colors.hidden = (0..labels.len()).collect();
+                        colors.lut = None;
+                    }
+                });
+                for (i, (name, n)) in labels.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let on = !colors.hidden.contains(&i);
+                        let dot = color_dot(ui, display::category_color(i), on, name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.weak(thousands(*n as u64));
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let text = ui.add(egui::Button::new(name).frame(false).truncate());
+                                if text.on_hover_text(tr("点击显示或隐藏", "Click to show or hide")).clicked() || dot {
+                                    if on { colors.hidden.insert(i) } else { colors.hidden.remove(&i) };
+                                    colors.lut = None;
+                                }
+                            });
+                        });
+                    });
+                }
+            }
+        }
+        if data.missing > 0 {
+            ui.weak(format!("{} {}", thousands(data.missing as u64), tr("个细胞没有数据，不着色", "cells without data are not colored")));
+        }
+    }
+
+    fn edit_markers(&mut self, ctx: &egui::Context) {
+        let Some(mut e) = self.editor.take() else { return };
+        let (mut save, mut cancel) = (false, false);
+        let frame = egui::Frame::popup(&ctx.style_of(egui::Theme::Light)).inner_margin(20);
+        let modal = egui::Modal::new("markers".into()).frame(frame).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(if e.layer.is_some() { tr("修改标记组", "Edit marker set") } else { tr("新建标记组", "New marker set") });
+            ui.add_space(6.0);
+            ui.label(tr("名称", "Name"));
+            let hint = tr("如 小胶质细胞", "e.g. Microglia");
+            ui.add(egui::TextEdit::singleline(&mut e.name).hint_text(hint).desired_width(f32::INFINITY));
+            ui.label(tr("基因", "Genes"));
+            let hint = tr("如 Csf1r, Cx3cr1, Tmem119", "e.g. Csf1r, Cx3cr1, Tmem119");
+            ui.add(egui::TextEdit::multiline(&mut e.genes).hint_text(hint).desired_width(f32::INFINITY).desired_rows(4));
+            if let Some(text) = &e.error {
+                ui.label(RichText::new(text).color(ui.visuals().error_fg_color));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                save = ui.add(primary(tr("确定", "Save"))).clicked();
+                cancel = ui.button(tr("取消", "Cancel")).clicked();
+            });
+        });
+        if save {
+            e.error = self.save_markers(&e).err();
+        }
+        if !(cancel || modal.should_close() || save && e.error.is_none()) {
+            self.editor = Some(e);
+        }
+    }
+
+    fn save_markers(&mut self, e: &Editor) -> Result<(), String> {
+        let genes = self.find_genes(&e.genes);
+        // 对话框里直接指出来，改好再保存，不留下一个缺基因的标记组。
+        let unknown = std::mem::take(&mut self.unknown);
+        if !unknown.is_empty() {
+            return Err(format!("{} {}", tr("没有这些基因：", "Not in this file:"), unknown.join(", ")));
+        }
+        if genes.is_empty() {
+            return Err(tr("请输入基因名", "Enter some gene names").into());
+        }
+        let taken = |name: &str| self.layers.genes.iter().enumerate().any(|(i, l)| Some(i) != e.layer && l.name.as_deref() == Some(name));
+        let name = match e.name.trim() {
+            "" => (1..).map(|n| format!("{} {n}", tr("标记组", "Marker set"))).find(|n| !taken(n)).unwrap(),
+            n if taken(n) => return Err(tr("已经有同名的标记组", "A marker set with this name already exists").into()),
+            n => n.to_owned(),
+        };
+        match e.layer.and_then(|i| self.layers.genes.get_mut(i)) {
+            Some(l) => (l.name, l.genes) = (Some(name), genes),
+            None => self.add_layer(Some(name), genes),
+        }
+        Ok(())
     }
 
     fn gene_search(&mut self, ui: &mut egui::Ui) {
@@ -502,7 +767,7 @@ impl Session {
         let edit = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(hint).desired_width(f32::INFINITY));
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let q = self.query.trim().to_uppercase();
-        let many = q.contains([',', '，', '、', ' ']);
+        let many = q.contains([',', '，', '、', ' ', ':', '：']);
         let mut hits: Vec<u32> = Vec::new();
         if !q.is_empty() && !many {
             let genes = &self.tiles.file().genes;
@@ -543,7 +808,7 @@ impl Session {
             edit.request_focus();
         }
         if let Some(g) = chosen {
-            self.add_gene(g);
+            self.add_layer(None, vec![g]);
             self.query.clear();
             self.unknown.clear();
         }
@@ -554,33 +819,53 @@ impl Session {
     }
 
     fn gene_list(&mut self, ui: &mut egui::Ui) {
-        let mut remove = None;
+        let (mut remove, mut edit) = (None, None);
         for (i, l) in self.layers.genes.iter_mut().enumerate() {
-            let g = &self.tiles.file().genes[l.gene as usize];
+            let file = self.tiles.file();
+            let names = || l.genes.iter().map(|&g| file.genes[g as usize].name.as_str()).collect::<Vec<_>>().join(", ");
+            let title = l.name.clone().unwrap_or_else(names);
+            let total = l.genes.iter().map(|&g| file.genes[g as usize].total).sum();
+            let mut toggle = false;
             ui.horizontal(|ui| {
-                let [r, gr, b] = display::PALETTE[l.color % display::PALETTE.len()];
-                let (rect, dot) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                let color = Color32::from_rgb(r, gr, b);
-                if l.visible {
-                    ui.painter().circle(rect.center(), 6.5, color, Stroke::new(1.0, Color32::from_black_alpha(90)));
-                } else {
-                    ui.painter().circle_stroke(rect.center(), 6.0, Stroke::new(1.5, Color32::GRAY));
-                }
-                dot.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, l.visible, &g.name));
-                let name = ui.add(egui::Button::new(&g.name).frame(false));
-                if dot.clicked() || name.on_hover_text(tr("点击显示或隐藏", "Click to show or hide")).clicked() {
-                    l.visible = !l.visible;
-                }
-                ui.weak(amount(self.tiles.file(), g.total));
+                toggle |= color_dot(ui, display::PALETTE[l.color % display::PALETTE.len()], l.visible, &title);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new("×").frame(false)).on_hover_text(tr("移除", "Remove")).clicked() {
                         remove = Some(i);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let amount = amount(file, total);
+                        // 先给 UMI 数留出位置，名称太长时截断。
+                        let width = ui.painter().layout_no_wrap(amount.clone(), egui::TextStyle::Body.resolve(ui.style()), Color32::BLACK).size().x;
+                        let room = ui.available_width() - width - 2.0 * ui.spacing().item_spacing.x;
+                        let name = ui.scope(|ui| {
+                            ui.set_max_width(room.max(40.0));
+                            ui.add(egui::Button::new(&title).frame(false).truncate())
+                        });
+                        toggle |= name.inner.on_hover_text(tr("点击显示或隐藏", "Click to show or hide")).clicked();
+                        ui.weak(amount);
+                    });
                 });
             });
+            if l.name.is_some() {
+                ui.horizontal(|ui| {
+                    ui.add_space(26.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button(tr("修改", "Edit")).clicked() {
+                            edit = Some(Editor { layer: Some(i), name: title.clone(), genes: names(), error: None });
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(names()).weak().small()).truncate());
+                        });
+                    });
+                });
+            }
+            l.visible ^= toggle;
         }
         if let Some(i) = remove {
             self.layers.genes.remove(i);
+        }
+        if edit.is_some() {
+            self.editor = edit;
         }
     }
 
@@ -595,15 +880,20 @@ impl Session {
             ui.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
         }
         let file = self.tiles.file();
-        let whole = Camera::fit(file.geometry.origin_um, file.size_um(), rect.size());
+        let angle = self.angle.to_radians();
+        let whole = Camera::fit(file.geometry.origin_um, file.size_um(), rect.size(), angle);
         let mut camera = match (self.goto.take(), self.camera) {
-            (Some((center, size)), _) => Camera { center, scale: rect.height() as f64 / size },
-            (None, Some(c)) => c,
+            (Some((center, size)), _) => Camera { center, scale: rect.height() as f64 / size, angle },
+            (None, Some(c)) => Camera { angle, ..c },
             (None, None) => whole,
         };
         let range = [whole.scale * 0.4, 400.0];
         self.navigate(ui, &response, rect, &mut camera, whole, range);
         self.camera = Some(camera);
+        if camera.angle != angle {
+            self.angle = wrap_degrees(camera.angle.to_degrees());
+        }
+        self.update_lut(gpu);
 
         let typing = ui.memory(|m| m.focused().is_some());
         let hide = !typing && ui.input(|i| i.key_down(Key::Space));
@@ -617,15 +907,40 @@ impl Session {
         self.overlay(ui, rect, camera, &shown, pointer);
     }
 
+    /// 数据读到以后，或隐藏的分类变化后，重建色表。
+    fn update_lut(&mut self, gpu: &Gpu) {
+        let Some(c) = self.layers.colors.as_mut().filter(|c| c.lut.is_none()) else { return };
+        let Some(data) = self.tiles.coloring(c.column) else { return };
+        let lut = std::array::from_fn(|i| {
+            let ([r, g, b], on) = match data.legend {
+                Legend::Range(_) => (display::sequential_color(i as f32 / 255.0), true),
+                Legend::Labels(_) => (display::category_color(i), !c.hidden.contains(&i)),
+            };
+            [r, g, b, if on { 255 } else { 0 }]
+        });
+        c.lut = Some(gpu.upload_lut(&lut));
+    }
+
     fn navigate(&self, ui: &egui::Ui, r: &egui::Response, rect: Rect, c: &mut Camera, whole: Camera, range: [f64; 2]) {
         if r.dragged() {
-            c.pan(r.drag_delta());
+            match (ui.input(|i| i.modifiers.shift), r.interact_pointer_pos()) {
+                // 像转一张纸：指针绕画布中心转多少，切片就转多少。
+                (true, Some(now)) => {
+                    let angle = |p: Pos2| (p - rect.center()).angle() as f64;
+                    c.rotate(rect, rect.center(), angle(now) - angle(now - r.drag_delta()));
+                }
+                _ => c.pan(r.drag_delta()),
+            }
         }
         if let Some(at) = r.hover_pos() {
             ui.input(|i| {
                 let pinch = i.zoom_delta() as f64;
                 if pinch != 1.0 {
                     c.zoom(rect, at, pinch, range);
+                }
+                let turn = i.rotation_delta() as f64;
+                if turn != 0.0 {
+                    c.rotate(rect, at, turn);
                 }
                 for e in &i.events {
                     if let egui::Event::MouseWheel { unit, delta, modifiers, .. } = e {
@@ -721,8 +1036,15 @@ impl Session {
                 .to_owned(),
             );
         }
-        if let Some((_, id)) = &self.hover {
+        if let Some((h, id)) = &self.hover {
             parts.push(format!("{} {id}", tr("细胞", "Cell")));
+            if let Some(column) = self.layers.colors.as_ref().map(|c| c.column)
+                && let Some(data) = self.tiles.loaded_coloring(column)
+            {
+                let value = data.values.text(h.cell as usize);
+                let name = &self.tiles.columns(column.layer)[column.index as usize];
+                parts.push(format!("{name}: {}", value.as_deref().unwrap_or(tr("没有数据", "no data"))));
+            }
         }
         if self.layers.genes.iter().any(|l| l.visible) {
             parts.push(if bin <= native {
@@ -730,6 +1052,9 @@ impl Session {
             } else {
                 format!("{} {bin:.1} μm", tr("表达合并为", "Expression binned to"))
             });
+        }
+        if self.angle != 0.0 {
+            parts.push(format!("{} {:.1}°", tr("旋转", "Rotated"), self.angle));
         }
         if shown.cells_too_small {
             parts.push(tr("放大后显示细胞边界", "Zoom in to see cell boundaries").to_owned());
@@ -787,6 +1112,114 @@ mod tests {
         panic!("{what}");
     }
 
+    #[test]
+    fn numbers_and_angles() {
+        assert_eq!([190.0, -180.0, 180.0, 450.0].map(wrap_degrees), [-170.0, 180.0, 180.0, 90.0]);
+        assert_eq!([12345.6, 12.0, 3.14159, 0.01234, -0.5].map(short_number), ["12,346", "12", "3.14", "0.0123", "-0.500"]);
+    }
+
+    /// 标记组、旋转、按 metadata 着色。
+    #[test]
+    fn marker_set_rotation_and_metadata() {
+        isov_core::lang::set_chinese(false);
+        let dir = std::env::temp_dir().join(format!("isov-viewer-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (gem, cells) = data(&dir);
+        std::fs::write(dir.join("obs.csv"), "cell_id,type,total_umis\n72,B,200\n71,A,400\n99,C,5\n").unwrap();
+        let start = Start { file: Some(gem), ..Default::default() };
+        let mut h = Harness::builder().with_size(Vec2::new(1200.0, 800.0)).wgpu().build_eframe(|cc| App::new(cc, start).unwrap());
+        h.step();
+        let dialog = h.state_mut().dialog.as_mut().unwrap();
+        dialog.set_cells(cells);
+        dialog.set_metadata(dir.join("obs.csv"));
+        h.step();
+        h.step();
+        h.get_by_label("Import").click();
+        settle(&mut h, "import", |a| a.session.is_some());
+        h.step();
+        assert!(h.state().message.as_ref().unwrap().1.contains("1 rows omitted"));
+        h.state_mut().message = None;
+        h.step();
+
+        fn session<'a>(h: &'a mut Harness<'_, App>) -> &'a mut Session {
+            h.state_mut().session.as_mut().unwrap()
+        }
+        let idle = |a: &App| a.session.as_ref().unwrap().tiles.idle();
+        let canvas = Rect::from_min_max(Pos2::new(PANEL, 0.0), Pos2::new(1200.0, 800.0));
+        let pixel = |h: &mut Harness<'_, App>, um: [f64; 2]| {
+            settle(h, "tiles", idle);
+            let image = h.render().unwrap();
+            let p = session(h).camera.unwrap().to_screen(canvas, um) * h.ctx.pixels_per_point();
+            let [r, g, b, _] = image.get_pixel(p.x as u32, p.y as u32).0;
+            [r, g, b].map(i32::from)
+        };
+        let close = |a: [i32; 3], b: [i32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 40);
+
+        // 新建标记组：写错的基因当场指出，改好后两个基因是同一个颜色。
+        h.get_by_label("New marker set…").click();
+        h.step();
+        session(&mut h).editor = Some(Editor { layer: None, name: "T".into(), genes: "cd3d nope".into(), error: None });
+        h.step();
+        h.get_by_label("Save").click();
+        h.step();
+        h.step();
+        assert!(session(&mut h).editor.as_ref().unwrap().error.as_ref().unwrap().ends_with("nope"));
+        session(&mut h).editor.as_mut().unwrap().genes = "cd3d, EPCAM, CD3D".into();
+        h.step();
+        h.get_by_label("Save").click();
+        h.step();
+        h.step();
+        let s = session(&mut h);
+        assert!(s.editor.is_none() && s.layers.genes.len() == 1 && s.layers.genes[0].genes.len() == 2);
+        let green = display::PALETTE[0].map(i32::from);
+        let (cd3d, epcam) = ([23.75, 15.25], [10.25, 15.25]);
+        for at in [cd3d, epcam] {
+            let got = pixel(&mut h, at);
+            assert!(got[1] > 120 && got[1] > got[0] + 50 && got[1] > got[2] + 40, "{got:?} {green:?}");
+        }
+
+        // 转过 90° 后，原来在右边的点到了下面；颜色和拾取都跟着走。
+        h.get_by_label("+90°").click();
+        h.step();
+        h.key_press(Key::F);
+        let got = pixel(&mut h, cd3d);
+        assert!(got[1] > 120 && got[1] > got[0] + 50, "{got:?}");
+        let camera = session(&mut h).camera.unwrap();
+        let [left, right] = [epcam, cd3d].map(|p| camera.to_screen(canvas, p));
+        assert!((left.x - right.x).abs() < 0.1 && right.y > left.y + 100.0);
+        h.hover_at(left);
+        h.step();
+        h.step();
+        assert_eq!(session(&mut h).hover.as_ref().unwrap().1, "71");
+
+        // 按分类着色：两个细胞两种颜色，隐藏后露出背景。
+        session(&mut h).layers.genes.clear();
+        session(&mut h).layers.density = false;
+        let column = |index| Some(Column { layer: 0, index, flipped: false });
+        assert_eq!(session(&mut h).tiles.columns(0), ["total_umis", "type"]);
+        session(&mut h).color_by(column(1));
+        session(&mut h).layers.colors.as_mut().unwrap().opacity = 1.0;
+        let color = |i| display::category_color(i).map(i32::from);
+        let (a, b) = ([4.0, 9.0], [32.0, 12.0]);
+        assert!(close(pixel(&mut h, a), color(0)) && close(pixel(&mut h, b), color(1)));
+        // 细胞之外不着色。
+        let empty = display::BACKGROUND.map(i32::from);
+        assert!(close(pixel(&mut h, cd3d), empty));
+        h.get_all_by_label("A").next().unwrap().click();
+        h.step();
+        assert!(close(pixel(&mut h, a), empty) && close(pixel(&mut h, b), color(1)));
+
+        // 按数值着色，缩小到看不清轮廓时每个细胞是一个圆点。
+        session(&mut h).color_by(column(0));
+        session(&mut h).layers.colors.as_mut().unwrap().opacity = 1.0;
+        session(&mut h).camera.as_mut().unwrap().scale = 0.4;
+        let ends = [1.0, 0.0].map(|t| display::sequential_color(t).map(i32::from));
+        let (a, b) = (pixel(&mut h, [10.0, 15.0]), pixel(&mut h, [32.5, 15.0]));
+        assert!(close(a, ends[0]) && close(b, ends[1]), "{a:?} {b:?}");
+        drop(h);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// 从导入到看到漏分的细胞，走一遍用户的完整流程。
     #[test]
     fn import_then_inspect() {
@@ -821,7 +1254,7 @@ mod tests {
         h.key_press(Key::Enter);
         h.step();
         let s = h.state().session.as_ref().unwrap();
-        let names: Vec<&str> = s.layers.genes.iter().map(|l| s.tiles.file().genes[l.gene as usize].name.as_str()).collect();
+        let names: Vec<&str> = s.layers.genes.iter().map(|l| s.tiles.file().genes[l.genes[0] as usize].name.as_str()).collect();
         assert_eq!((names, s.unknown.as_slice()), (vec!["CD3D", "EPCAM"], &["nope".to_owned()][..]));
 
         // 画布占据面板右侧。指到左边的细胞能看到编号，指到 CD3D 那里则不属于任何细胞。

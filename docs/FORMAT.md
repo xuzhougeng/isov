@@ -48,6 +48,12 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
     tile               u32 [C]      细胞中心所在 tile 的 Morton 编码，升序
     vertex_ptr         u64 [C+1]
     vertices           f32 [V, 2]   微米坐标，首尾不重复
+    center             f32 [C, 2]   有 metadata 时才有。细胞外接矩形的中心，微米
+    metadata/<column>  可选，任意多个。每个细胞一个值，顺序与 cell_id 相同
+        属性 kind ("continuous" | "category")
+        value          f32 [C]      仅 continuous。NaN = 没有数据
+        label          字符串 [K]   仅 category。各类的名称，K ≤ 256
+        code           u16 [C]      仅 category。label 的下标，65535 = 没有数据
 ```
 
 `transform = [a, b, c, d, e, f]` 把图像像素映射到微米：`x = a*px + b*py + c`，`y = d*px + e*py + f`。
@@ -91,6 +97,18 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 | Stereo-seq（GEM、GEF） | 没有 | 文件只有非零记录，没有 DNB 清单和组织范围 |
 | 转录本坐标（Xenium 等） | 没有 | 单分子成像没有捕获点 |
 
+## 细胞 metadata
+
+metadata 属于某一个细胞边界图层，因为不同的分割得到的是不同的细胞。列名里的 `/` 写成 `_`。
+
+- **连续数值**：总 UMI、基因数、线粒体比例等。
+- **分类**：细胞类型、聚类、样本等。数值形式的编号（如 `0`、`1`、`10`）按数值大小排序，其余按文字排序。
+
+整数既可能是聚类编号也可能是计数。导入时，取值不超过 50 种且平均每种至少出现 4 次的整数列存成分类，
+其余存成连续数值；`kind` 只是默认的看法，读取方可以让用户换一种。
+
+同一个 `cell_id` 可以对应几块轮廓（例如 mask 里断开的部分），每一块都有相同的值。
+
 ## 用 Python 读取一个基因
 
 ```python
@@ -126,4 +144,18 @@ with h5py.File("sample.isov") as f:
         x_um = (tx * T + pos % T + 0.5) * unit + origin[0]  # 捕获点中心
         y_um = (ty * T + pos // T + 0.5) * unit + origin[1]
         in_tissue = c["state"][:] == 2
+```
+
+## 用 Python 读取细胞 metadata
+
+```python
+with h5py.File("sample.isov") as f:
+    s = f["segmentations/mask"]
+    obs = {"cell_id": s["cell_id"].asstr()[:]}
+    for name, c in s["metadata"].items() if "metadata" in s else []:
+        if c.attrs["kind"] == "continuous":
+            obs[name] = c["value"][:]
+        else:
+            label = np.append(c["label"].asstr()[:].astype(object), None)
+            obs[name] = label[np.minimum(c["code"][:], len(label) - 1)]
 ```

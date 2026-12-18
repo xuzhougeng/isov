@@ -4,11 +4,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use rust_hdf5::{DatatypeMessage, H5Dataset, H5File};
 
-use crate::{Affine, Capture, Geometry, Problem, SpotShape, lang::tr, morton};
+use crate::{Affine, Capture, Geometry, Problem, SpotShape, lang::tr, metadata, morton};
 
 /// 一次最多解压的记录数，限制单个查询的内存。
 const READ_BLOCK: u64 = 1 << 20;
@@ -49,6 +50,19 @@ impl GeneIndex {
     pub fn records_in(&self, level: u32, x: u32, y: u32) -> u64 {
         let r = self.blocks(level, x, y);
         self.start[r.end] - self.start[r.start]
+    }
+}
+
+/// 合起来当作一个图层看的基因：单个基因，或代表同一类细胞的一组 marker。
+pub struct GeneSet(pub Vec<Arc<GeneIndex>>);
+
+impl GeneSet {
+    pub fn records_in(&self, level: u32, x: u32, y: u32) -> u64 {
+        self.0.iter().map(|i| i.records_in(level, x, y)).sum()
+    }
+
+    pub fn dense_umi_per_unit(&self) -> f64 {
+        self.0.iter().map(|i| i.dense_umi_per_unit).sum()
     }
 }
 
@@ -432,6 +446,26 @@ impl IsovFile {
         Ok(out)
     }
 
+    /// 与 [`Self::bins`] 相同，但把一组基因在同一格里的 UMI 加在一起。
+    pub fn set_bins(&self, set: &GeneSet, level: u32, x: u32, y: u32) -> Result<Vec<Bin>> {
+        if let [one] = &set.0[..] {
+            return self.bins(one, level, x, y);
+        }
+        let mut all = Vec::new();
+        for index in &set.0 {
+            all.extend(self.bins(index, level, x, y)?);
+        }
+        all.sort_unstable_by_key(|b| (b.y, b.x));
+        all.dedup_by(|b, a| {
+            let same = (a.x, a.y) == (b.x, b.y);
+            if same {
+                a.count += b.count;
+            }
+            same
+        });
+        Ok(all)
+    }
+
     /// 中心落在盒子（微米）里的捕获点数：组织内、组织外、平台未说明。没有清单时返回 `None`。
     pub fn capture_in(&self, b: [f64; 4]) -> Result<Option<[u64; 3]>> {
         let Some(c) = &self.capture else { return Ok(None) };
@@ -541,6 +575,21 @@ impl IsovFile {
             tiles,
             ptr,
         })
+    }
+
+    /// 一个边界图层上有哪些 metadata 列。
+    pub fn metadata_names(&self, layer: &str) -> Result<Vec<String>> {
+        metadata::names(&self.file, layer)
+    }
+
+    pub fn metadata(&self, layer: &str, name: &str) -> Result<metadata::Values> {
+        metadata::read(&self.file, layer, name)
+    }
+
+    /// 每个细胞的中心，微米。有 metadata 的图层才有。
+    pub fn cell_centers(&self, layer: &str) -> Result<Vec<[f32; 2]>> {
+        let flat = self.file.dataset(&format!("segmentations/{layer}/center"))?.read_raw::<f32>()?;
+        Ok(flat.as_chunks::<2>().0.to_vec())
     }
 }
 

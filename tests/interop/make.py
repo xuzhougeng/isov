@@ -142,4 +142,17 @@ pq.write_table(pa.table({"cell_id": ids, "vertex_x": np.array(vx, "f4"), "vertex
 k = qv >= 20
 pd.DataFrame({"gene": [GENES[i] for i in g[k]], "x": x[k], "y": y[k], "n": 1}).to_parquet(out / "xenium.truth.parquet")
 json.dump({"big": [[*map(float, p), float(r)] for p, r in big], "small": [[*map(float, p), float(r)] for p, r in small]}, open(out / "cells.json", "w"))
+# ---- 细胞 metadata：每个平台的编号写法不同，内容相同。故意缺最后 5 个细胞 ----
+n = len(big); c = np.array([p for p, _ in big])
+obs = pd.DataFrame({
+    "cell_type": np.where(np.hypot(*(c - 300).T) < 150, "肿瘤", np.where(c[:, 0] < 300, "Epithelium, left", "Epithelium/right")),
+    "leiden": (c[:, 1] // 50).astype(int),
+    "total_umis": rng.poisson(90, n) * 7 + np.arange(n) % 5,
+    "pct_mito": np.where(rng.random(n) < .1, np.nan, rng.random(n) * 12),
+    "note": [f"cell number {i}" for i in range(n)],
+})
+obs.to_parquet(out / "obs.truth.parquet")
+obs[:-5].set_axis([str(i + 1) for i in range(n - 5)]).sample(frac=1, random_state=0).to_csv(out / "stereo.obs.csv")
+obs[:-5].assign(barcode=[f"cellid_{i + 1:09}-1" for i in range(n - 5)]).to_csv(out / "hd.obs.tsv.gz", sep="\t", index=False)
+obs[:-5].set_axis([f"cell{i}-1" for i in range(n - 5)]).to_parquet(out / "xenium.obs.parquet")
 print("cells", len(big), "missed T cells", len(small), "molecules", len(g))

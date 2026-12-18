@@ -17,12 +17,16 @@ const HELP: &str = "\
 isov-viewer: check cell segmentation by eye
 
 USAGE
-  isov-viewer [FILE] [--genes A,B,...] [--center X,Y] [--size UM]
+  isov-viewer [FILE] [--genes A,B,...] [--markers NAME:A,B,...] [--color-by COLUMN]
+              [--center X,Y] [--size UM] [--rotate DEGREES]
 
-  FILE      a .isov file, or raw platform data to import
-  --genes   genes to show
-  --center  position in micrometers to look at
-  --size    height of the view in micrometers (default 100)
+  FILE        a .isov file, or raw platform data to import
+  --genes     genes to show, one color each
+  --markers   genes to show together in one color; repeatable
+  --color-by  cell metadata column that colors the cells
+  --center    position in micrometers to look at
+  --size      height of the view in micrometers (default 100)
+  --rotate    turn the slide clockwise; coordinates stay those of the file
 
 The interface follows the system language; set ISOV_LANG=en or ISOV_LANG=zh to override.";
 
@@ -32,6 +36,10 @@ pub struct Start {
     pub genes: Vec<String>,
     pub center: Option<[f64; 2]>,
     pub size: Option<f64>,
+    pub markers: Vec<String>,
+    pub color_by: Option<String>,
+    /// 度，顺时针。
+    pub rotate: f64,
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Start, String> {
@@ -47,6 +55,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Start, String> {
                 let (x, y) = v.split_once(',').ok_or("--center needs X,Y")?;
                 start.center = Some([number(x)?, number(y)?]);
             }
+            "--markers" => {
+                let v = value()?;
+                isov_core::markers::split_set(&v).ok_or("--markers needs NAME:GENE,GENE,...")?;
+                start.markers.push(v);
+            }
+            "--color-by" => start.color_by = Some(value()?),
+            "--rotate" => start.rotate = number(&value()?).ok().filter(|d| d.is_finite()).ok_or("--rotate needs degrees")?,
             "--size" => start.size = Some(number(&value()?)?).filter(|s| *s > 0.0),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => start.file = Some(a.into()),
@@ -91,6 +106,9 @@ mod tests {
         let p = |s: &str| super::parse(s.split(' ').map(str::to_owned));
         let s = p("a.isov --genes CD3D,TRAC --center 10,20.5 --size 80").unwrap();
         assert_eq!((s.genes.len(), s.center, s.size), (2, Some([10.0, 20.5]), Some(80.0)));
+        let s = p("a.isov --markers T:CD3D,TRAC --markers B:MS4A1 --rotate -30 --color-by leiden").unwrap();
+        assert_eq!((s.markers.len(), s.rotate, s.color_by.as_deref()), (2, -30.0, Some("leiden")));
+        assert!(p("--markers CD3D").is_err() && p("--rotate x").is_err());
         assert!(p("--center 10").is_err() && p("--nope").is_err());
     }
 }

@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use isov_core::metadata::{Coloring, Legend, Values};
 use isov_core::{Geometry, Problem, Progress, IsovFile, display};
-use isov_import::{Job, Layer, Placement};
+use isov_import::{Job, Layer, Metadata, Placement};
 use serde_json::{Value, json};
 
 const AFTER_HELP: &str = "\
@@ -41,6 +42,8 @@ TYPICAL SESSION
   isov render s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80 -o roi.png
   isov query  s.isov --genes CD3D --bbox 5160,3060,5240,3140
   isov cells  s.isov --bbox 5160,3060,5240,3140 --vertices
+  isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --markers 'Epithelium:EPCAM,KRT8' -o sets.png
+  isov add s.isov --metadata obs.csv         cell types, clusters, total UMIs, ... by cell_id
 
 To let a person judge the same place:
   isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80";
@@ -61,7 +64,7 @@ enum Command {
     Info { path: PathBuf },
     /// Convert raw platform data into one iSOV file
     Import(ImportArgs),
-    /// Add stain images or cell boundaries to an existing iSOV file
+    /// Add stain images, cell boundaries or cell metadata to an existing iSOV file
     Add(AddArgs),
     /// List genes by total UMI
     Genes {
@@ -94,9 +97,20 @@ struct LayerArgs {
     /// Position of the top-left pixel; requires --um-per-px
     #[arg(long, value_name = "X,Y", value_parser = numbers::<2>, requires = "um_per_px", allow_hyphen_values = true)]
     offset_um: Option<[f64; 2]>,
+    /// One row per cell (csv, tsv, parquet) with a cell_id column; repeatable. Columns become
+    /// continuous or categorical metadata; a column of the same name is replaced
+    #[arg(long = "metadata", value_name = "PATH")]
+    metadata: Vec<PathBuf>,
+    /// Boundary layer the metadata describes; defaults to the last --cells, else the first layer in the file
+    #[arg(long, value_name = "NAME", requires = "metadata")]
+    metadata_layer: Option<String>,
 }
 
 impl LayerArgs {
+    fn metadata(&self) -> Vec<Metadata> {
+        self.metadata.iter().map(|p| Metadata { path: p.clone(), layer: self.metadata_layer.clone() }).collect()
+    }
+
     fn layers(&self) -> (Vec<Layer>, Vec<Layer>) {
         let placement = self.um_per_px.map(|um_per_px| Placement { um_per_px, offset_um: self.offset_um.unwrap_or_default() });
         let make = |v: &[PathBuf]| v.iter().map(|p| Layer { placement, ..Layer::new(p.clone()) }).collect();
@@ -251,19 +265,19 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Info { path } => emit(info(&path)?),
         Command::Import(a) => {
-            let (images, cells) = a.layers.layers();
+            let ((images, cells), metadata) = (a.layers.layers(), a.layers.metadata());
             let mut job = Job::new(a.input, a.output.clone());
-            (job.images, job.cells, job.sample) = (images, cells, a.sample);
+            (job.images, job.cells, job.metadata, job.sample) = (images, cells, metadata, a.sample);
             (job.pitch_um, job.unit_um, job.overwrite) = (a.pitch_um, a.unit_um, a.overwrite);
             let notes = isov_import::run(&job, &progress)?;
             done(&a.output, notes)
         }
         Command::Add(a) => {
-            let (images, cells) = a.layers.layers();
-            if images.is_empty() && cells.is_empty() {
-                bail!(Problem::new("nothing_to_add", "no layer given", "pass --image or --cells"));
+            let ((images, cells), metadata) = (a.layers.layers(), a.layers.metadata());
+            if images.is_empty() && cells.is_empty() && metadata.is_empty() {
+                bail!(Problem::new("nothing_to_add", "no layer given", "pass --image, --cells or --metadata"));
             }
-            let notes = isov_import::add_layers(&a.file, &images, &cells, &progress)?;
+            let notes = isov_import::add_layers(&a.file, &images, &cells, &metadata, &progress)?;
             done(&a.file, notes)
         }
         Command::Genes { file, search, limit } => genes(&file, search.as_deref(), limit),
@@ -324,7 +338,13 @@ fn describe(path: &Path) -> Result<Value> {
         .iter()
         .map(|n| {
             let s = f.segmentation(n)?;
-            Ok(json!({ "name": n, "cells": s.n_cells(), "median_diameter_um": round(s.median_diameter_um) }))
+            let metadata = f.metadata_names(n)?.iter().map(|c| summary(&f, n, c)).collect::<Result<Vec<_>>>()?;
+            Ok(json!({
+                "name": n,
+                "cells": s.n_cells(),
+                "median_diameter_um": round(s.median_diameter_um),
+                "metadata": metadata,
+            }))
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(json!({
@@ -341,6 +361,23 @@ fn describe(path: &Path) -> Result<Value> {
         "images": images,
         "cells": cells,
     }))
+}
+
+/// 一列 metadata 的概况：数值列给出颜色两端的值，分类列给出每类的细胞数。
+fn summary(f: &IsovFile, layer: &str, name: &str) -> Result<Value> {
+    let c = Coloring::new(f.metadata(layer, name)?);
+    let mut v = json!({ "name": name, "missing": c.missing });
+    match c.legend {
+        Legend::Range(r) => {
+            v["kind"] = "continuous".into();
+            v["p2_p98"] = json!(r);
+        }
+        Legend::Labels(l) => {
+            v["kind"] = "category".into();
+            v["categories"] = l.into_iter().map(|(l, n)| json!([l, n])).collect();
+        }
+    }
+    Ok(v)
 }
 
 fn capture([tissue, outside, unknown]: [u64; 3]) -> Value {
@@ -489,8 +526,15 @@ fn query(a: &QueryArgs) -> Result<()> {
     Ok(())
 }
 
-/// 盒子附近的细胞：编号和轮廓。
-pub fn cells_in(f: &IsovFile, layer: &str, b: [f64; 4]) -> Result<Vec<(String, Vec<[f32; 2]>)>> {
+/// 一个细胞：在图层里的序号、编号、轮廓。
+pub struct Found {
+    pub index: u64,
+    pub id: String,
+    pub points: Vec<[f32; 2]>,
+}
+
+/// 盒子附近的细胞。
+pub fn cells_in(f: &IsovFile, layer: &str, b: [f64; 4]) -> Result<Vec<Found>> {
     let s = f.segmentation(layer)?;
     // 细胞按中心归入 tile，所以向外扩一个最大半径。
     let r = s.max_radius_um;
@@ -510,7 +554,8 @@ pub fn cells_in(f: &IsovFile, layer: &str, b: [f64; 4]) -> Result<Vec<(String, V
                     hi >= b[k] && lo <= b[k + 2]
                 };
                 if hit(0) && hit(1) {
-                    out.push((s.cell_id(batch.first_cell + i as u64)?, pts.to_vec()));
+                    let index = batch.first_cell + i as u64;
+                    out.push(Found { index, id: s.cell_id(index)?, points: pts.to_vec() });
                 }
             }
         }
@@ -523,15 +568,21 @@ fn cells(a: &CellsArgs) -> Result<()> {
     let b = check_box(a.bbox)?;
     let layer = find_layer(&f.segmentations, a.layer.as_deref(), "cells")?;
     let found = cells_in(&f, layer, b)?;
+    let names = f.metadata_names(layer)?;
+    let metadata = names.iter().map(|n| f.metadata(layer, n)).collect::<Result<Vec<_>>>()?;
     let rows: Vec<Value> = found
         .iter()
         .take(a.limit)
-        .map(|(id, pts)| {
+        .map(|Found { index, id, points: pts }| {
             let mid = |k: usize| round(pts.iter().map(|p| p[k] as f64).sum::<f64>() / pts.len() as f64);
             let mut row = vec![json!(id), json!(mid(0)), json!(mid(1))];
             if a.vertices {
                 row.push(json!(pts.iter().map(|p| [round(p[0] as f64), round(p[1] as f64)]).collect::<Vec<_>>()));
             }
+            row.extend(metadata.iter().map(|m| match m {
+                Values::Continuous(v) => json!(round(v[*index as usize] as f64)),
+                _ => json!(m.text(*index as usize)),
+            }));
             Value::Array(row)
         })
         .collect();
@@ -539,6 +590,7 @@ fn cells(a: &CellsArgs) -> Result<()> {
     if a.vertices {
         columns.push("vertices_um");
     }
+    columns.extend(names.iter().map(String::as_str));
     emit(json!({
         "layer": layer,
         "total_rows": found.len(),

@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use rayon::prelude::*;
-use isov_core::{Problem, IsovFile, SpotShape, display};
+use isov_core::markers::{split_genes, split_set};
+use isov_core::{GeneSet, Problem, IsovFile, SpotShape, display};
 use serde_json::{Value, json};
 
-use crate::{cells_in, center, check_box, color_hex, extent, find_gene, find_layer, nodes, numbers, round};
+use crate::{Found, cells_in, center, check_box, color_hex, extent, find_gene, find_layer, nodes, numbers, round};
 
 const IMAGE_TILE: u32 = 512;
 
@@ -18,6 +19,9 @@ pub struct RenderArgs {
     /// Comma-separated gene names; each gets its own color, reported in the result
     #[arg(long, value_delimiter = ',')]
     genes: Vec<String>,
+    /// Genes drawn together in one color, as NAME:GENE,GENE,...; repeatable
+    #[arg(long, value_name = "NAME:GENES", value_parser = marker_set)]
+    markers: Vec<(String, Vec<String>)>,
     /// X0,Y0,X1,Y1 in micrometers; defaults to the whole slide
     #[arg(long, value_parser = numbers::<4>, conflicts_with_all = ["center", "size"], allow_hyphen_values = true)]
     bbox: Option<[f64; 4]>,
@@ -40,6 +44,12 @@ pub struct RenderArgs {
     cells: Option<String>,
     #[arg(short, long)]
     output: PathBuf,
+}
+
+fn marker_set(s: &str) -> Result<(String, Vec<String>), String> {
+    let (name, genes) = split_set(s).ok_or("expected NAME:GENE,GENE,...")?;
+    let genes: Vec<String> = split_genes(genes).map(str::to_owned).collect();
+    if genes.is_empty() { Err(format!("marker set {name:?} has no genes")) } else { Ok((name.to_owned(), genes)) }
 }
 
 struct Canvas {
@@ -99,7 +109,15 @@ pub fn run(a: &RenderArgs) -> Result<Value> {
     let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
     let scale = a.px as f64 / bw.max(bh);
     let (w, h) = (((bw * scale).round() as usize).max(1), ((bh * scale).round() as usize).max(1));
-    let genes = a.genes.iter().map(|g| find_gene(&f, g)).collect::<Result<Vec<_>>>()?;
+    // 单个基因是没有名称的一组。
+    let single = a.genes.iter().map(|g| (None, std::slice::from_ref(g)));
+    let mut sets = Vec::new();
+    for (name, genes) in single.chain(a.markers.iter().map(|(n, g)| (Some(n), &g[..]))) {
+        let mut genes = genes.iter().map(|g| find_gene(&f, g)).collect::<Result<Vec<_>>>()?;
+        genes.sort_unstable();
+        genes.dedup();
+        sets.push((name, genes));
+    }
     let image_names: Vec<String> = f.images.iter().map(|i| i.name.clone()).collect();
     // 没有指定且文件里没有时，跳过该图层而不是报错。
     let pick = |names: &[String], wanted: &Option<String>, what: &str| match wanted.as_deref() {
@@ -120,13 +138,13 @@ pub fn run(a: &RenderArgs) -> Result<Value> {
     let radius = (display::mark_um(&f.geometry, level) * scale / 2.0).max(display::MIN_MARK_PX);
     let is_round = f.geometry.spot_shape != SpotShape::Square || radius <= display::MIN_MARK_PX;
     let mut legend = Vec::new();
-    for (i, &g) in genes.iter().enumerate() {
-        let index = f.gene_index(g)?;
+    for (i, (name, genes)) in sets.iter().enumerate() {
+        let index = GeneSet(genes.iter().map(|&g| Ok(f.gene_index(g)?.into())).collect::<Result<_>>()?);
         let full = display::full_scale(&index, level);
         let color = rgb(display::PALETTE[i % display::PALETTE.len()]);
         let mut umi = 0u64;
         for node in nodes(&f, level, b) {
-            for bin in f.bins(&index, level, node.0, node.1)? {
+            for bin in f.set_bins(&index, level, node.0, node.1)? {
                 let [x, y] = center(&f.geometry, level, node, (bin.x, bin.y));
                 if x >= b[0] && x < b[2] && y >= b[1] && y < b[3] {
                     umi += bin.count as u64;
@@ -135,7 +153,11 @@ pub fn run(a: &RenderArgs) -> Result<Value> {
                 }
             }
         }
-        legend.push(json!({ "gene": f.genes[g as usize].name, "color": color_hex(i), "umi_in_view": umi }));
+        let mut names = genes.iter().map(|&g| f.genes[g as usize].name.as_str());
+        legend.push(match name {
+            None => json!({ "gene": names.next(), "color": color_hex(i), "umi_in_view": umi }),
+            Some(n) => json!({ "marker_set": n, "genes": names.collect::<Vec<_>>(), "color": color_hex(i), "umi_in_view": umi }),
+        });
     }
 
     let mut n_cells = Value::Null;
@@ -147,7 +169,7 @@ pub fn run(a: &RenderArgs) -> Result<Value> {
         } else {
             let found = cells_in(&f, name, b)?;
             let color = if bright { [0.1, 0.1, 0.15] } else { [1.0; 3] };
-            for (_, pts) in &found {
+            for Found { points: pts, .. } in &found {
                 for i in 0..pts.len() {
                     let at = |p: [f32; 2]| [(p[0] as f64 - b[0]) * scale, (p[1] as f64 - b[1]) * scale];
                     cv.line(at(pts[i]), at(pts[(i + 1) % pts.len()]), 0.6, color, 0.85);

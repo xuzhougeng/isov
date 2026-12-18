@@ -5,6 +5,7 @@
 mod gef;
 mod image;
 mod mask;
+mod metadata;
 mod mtx;
 mod polygons;
 mod table;
@@ -90,6 +91,14 @@ impl Layer {
     }
 }
 
+/// 一张细胞 metadata 表，以及它描述的边界图层。
+#[derive(Clone, Debug)]
+pub struct Metadata {
+    pub path: PathBuf,
+    /// 省略时用同时导入的最后一个边界图层；没有的话用文件里的第一个。
+    pub layer: Option<String>,
+}
+
 pub struct Job {
     pub input: PathBuf,
     pub output: PathBuf,
@@ -100,6 +109,7 @@ pub struct Job {
     pub unit_um: f64,
     pub images: Vec<Layer>,
     pub cells: Vec<Layer>,
+    pub metadata: Vec<Metadata>,
     /// 允许覆盖已有的输出文件。
     pub overwrite: bool,
 }
@@ -116,6 +126,7 @@ impl Job {
             unit_um: 1.0,
             images: Vec::new(),
             cells: Vec::new(),
+            metadata: Vec::new(),
             overwrite: false,
         }
     }
@@ -230,8 +241,8 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
             tr("换一个文件名，或允许覆盖", "choose another path or pass --overwrite"),
         ));
     }
-    for layer in job.images.iter().chain(&job.cells) {
-        check_exists(&layer.path)?;
+    for path in job.images.iter().chain(&job.cells).map(|l| &l.path).chain(job.metadata.iter().map(|m| &m.path)) {
+        check_exists(path)?;
     }
     for (what, v) in [("pitch_um", job.pitch_um), ("unit_um", job.unit_um)] {
         if !(v > 0.0 && v.is_finite()) {
@@ -257,17 +268,17 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     if let Some(p) = pixel {
         isov_core::set_pixel_transform(&file, p)?;
     }
-    add_to(&file, pixel, &job.images, &job.cells, progress, &mut notes)?;
+    add_to(&file, pixel, &job.images, &job.cells, &job.metadata, progress, &mut notes)?;
     file.close()?;
     std::fs::rename(&partial.0, &job.output)
         .with_context(|| format!("{} {}", tr("无法写入", "cannot write"), job.output.display()))?;
     Ok(notes)
 }
 
-/// 给已有的 iSOV 文件追加图像或细胞边界。在副本上操作，成功后替换，原文件不会损坏。
-pub fn add_layers(path: &Path, images: &[Layer], cells: &[Layer], progress: &Progress) -> Result<Notes> {
-    for layer in images.iter().chain(cells) {
-        check_exists(&layer.path)?;
+/// 给已有的 iSOV 文件追加图像、细胞边界或细胞 metadata。在副本上操作，成功后替换，原文件不会损坏。
+pub fn add_layers(path: &Path, images: &[Layer], cells: &[Layer], metadata: &[Metadata], progress: &Progress) -> Result<Notes> {
+    for path in images.iter().chain(cells).map(|l| &l.path).chain(metadata.iter().map(|m| &m.path)) {
+        check_exists(path)?;
     }
     let pixel = IsovFile::open(path)?.pixel_transform;
     let mut partial = path.to_owned().into_os_string();
@@ -277,7 +288,7 @@ pub fn add_layers(path: &Path, images: &[Layer], cells: &[Layer], progress: &Pro
     std::fs::copy(path, &partial.0)?;
     let mut notes = Notes::new();
     let file = H5File::open_rw(&partial.0)?;
-    add_to(&file, pixel, images, cells, progress, &mut notes)?;
+    add_to(&file, pixel, images, cells, metadata, progress, &mut notes)?;
     file.close()?;
     std::fs::rename(&partial.0, path)?;
     Ok(notes)
@@ -307,6 +318,7 @@ fn add_to(
     pixel: Option<Affine>,
     images: &[Layer],
     cells: &[Layer],
+    metadata: &[Metadata],
     progress: &Progress,
     notes: &mut Notes,
 ) -> Result<()> {
@@ -352,6 +364,28 @@ fn add_to(
             ));
         }
         out.write(file, &layer.name()).with_context(context)?;
+    }
+    if metadata.is_empty() {
+        return Ok(());
+    }
+    let root = file.root_group();
+    let known = match root.group_names()?.iter().any(|g| g == "segmentations") {
+        true => root.group("segmentations")?.group_names()?,
+        false => Vec::new(),
+    };
+    for m in metadata {
+        let layer = m.layer.clone().or_else(|| cells.last().map(Layer::name)).or_else(|| known.first().cloned());
+        let Some(layer) = layer.filter(|l| known.contains(l)) else {
+            bail!(Problem::new(
+                "layer_not_found",
+                tr("没有可以对应 metadata 的细胞边界", "there is no cell boundary layer for the metadata"),
+                match known.is_empty() {
+                    true => tr("metadata 按细胞编号对应，请同时添加细胞边界", "metadata is matched by cell id; add cell boundaries too").to_owned(),
+                    false => format!("{} {}", tr("已有的边界图层：", "available boundary layers:"), known.join(", ")),
+                },
+            ))
+        };
+        metadata::import(file, &m.path, &layer, progress, notes).with_context(|| m.path.display().to_string())?;
     }
     Ok(())
 }
