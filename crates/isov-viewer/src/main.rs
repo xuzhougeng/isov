@@ -7,6 +7,7 @@ mod app;
 mod canvas;
 mod gpu;
 mod import;
+mod language;
 mod tiles;
 
 use std::path::PathBuf;
@@ -28,7 +29,8 @@ USAGE
   --size      height of the view in micrometers (default 100)
   --rotate    turn the slide clockwise; coordinates stay those of the file
 
-The interface follows the system language; set ISOV_LANG=en or ISOV_LANG=zh to override.";
+The interface is in English or Chinese. It follows the system language until you switch it at the top
+of the window, which is remembered. ISOV_LANG=en or ISOV_LANG=zh overrides both.";
 
 #[derive(Default)]
 pub struct Start {
@@ -71,9 +73,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Start, String> {
 }
 
 fn main() -> eframe::Result {
-    let language = std::env::var("ISOV_LANG").ok().or_else(sys_locale::get_locale);
-    let zh = language.is_none_or(|l| l.starts_with("zh"));
-    isov_core::lang::set_chinese(zh);
+    language::init();
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!("{HELP}");
         return Ok(());

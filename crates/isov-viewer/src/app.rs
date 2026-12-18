@@ -15,6 +15,7 @@ use crate::Start;
 use crate::canvas::{self, Camera, CellColors, GeneLayer, Hover, Layers, Shown};
 use crate::gpu::Gpu;
 use crate::import::{Dialog, Outcome, primary};
+use crate::language;
 use crate::tiles::{Column, Tiles};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x1F, 0x5F, 0xBF);
@@ -365,6 +366,7 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     open = ui.button(tr("打开…", "Open…")).clicked();
                     import = ui.button(tr("导入数据…", "Import…")).clicked();
+                    language::switch(ui);
                 });
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().show(ui, |ui| add = s.panel(ui));
@@ -377,6 +379,7 @@ impl eframe::App for App {
             }
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
+                ui.horizontal(language::switch);
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.32);
                     ui.label(RichText::new(tr("检查细胞分割", "Check cell segmentation")).size(26.0));
@@ -1121,7 +1124,7 @@ mod tests {
     /// 标记组、旋转、按 metadata 着色。
     #[test]
     fn marker_set_rotation_and_metadata() {
-        isov_core::lang::set_chinese(false);
+        let _lang = language::lock_english();
         let dir = std::env::temp_dir().join(format!("isov-viewer-meta-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (gem, cells) = data(&dir);
@@ -1223,7 +1226,7 @@ mod tests {
     /// 从导入到看到漏分的细胞，走一遍用户的完整流程。
     #[test]
     fn import_then_inspect() {
-        isov_core::lang::set_chinese(false);
+        let _lang = language::lock_english();
         let dir = std::env::temp_dir().join(format!("isov-viewer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (gem, cells) = data(&dir);

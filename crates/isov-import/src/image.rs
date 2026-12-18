@@ -128,7 +128,7 @@ impl Rows {
                 DecodingResult::U8(v) => place!(v, U8),
                 DecodingResult::U16(v) => place!(v, U16),
                 DecodingResult::U32(v) => place!(v, U32),
-                _ => bail!("unsupported TIFF sample format"),
+                _ => bail!(tr("不支持这种 TIFF 像素类型，请另存为 8 或 16 位整数", "unsupported TIFF sample format; save it as 8- or 16-bit integers")),
             }
         }
         *next += 1;
