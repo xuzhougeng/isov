@@ -1,4 +1,4 @@
-"""生成 README 的配图。全部是软件的实际输出，数据是模拟的。
+"""生成 README 和 docs/index.html 的配图。全部是软件的实际输出，数据是模拟的。
 
 用法（在项目根目录）：python docs/images/make.py 模拟数据目录
 数据目录由 tests/interop/make.py 生成。需要先 cargo build --release。截图时会短暂弹出窗口。

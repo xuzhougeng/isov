@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iSOV documentation</title>
+<meta name="description" content="How to install and use iSOV, the viewer, command-line tool and file format for checking cell segmentation in high-resolution spatial transcriptomics.">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #0e1318);
+  --ink: light-dark(#17202a, #e4e9ee);
+  --soft: light-dark(#55616e, #a0acb8);
+  --line: light-dark(#d9dfe6, #2a343e);
+  --panel: light-dark(#f2f5f9, #161d25);
+  --link: light-dark(#1f5fbf, #84b3f5);
+  --on: light-dark(#e3ecf9, #1b2b42);
+}
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-padding-top: 24px; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); overflow-x: clip;
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+a { color: var(--link); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+img { max-width: 100%; height: auto; display: block; border-radius: 6px; }
+h1, h2, h3 { line-height: 1.2; text-wrap: balance; }
+h1 { font-size: clamp(32px, 4.5vw, 46px); line-height: 1.08; letter-spacing: -.02em; margin: 0 0 16px; }
+h2 { font-size: 29px; letter-spacing: -.01em; margin: 0 0 16px; }
+h3 { font-size: 19px; margin: 36px 0 8px; }
+p, ul, ol { margin: 0 0 16px; max-width: 70ch; }
+ul, ol { padding-left: 22px; }
+li { margin-bottom: 6px; }
+figure { margin: 24px 0; }
+figcaption { color: var(--soft); font-size: 14px; margin-top: 8px; max-width: 80ch; }
+
+header { border-bottom: 1px solid var(--line); background: var(--panel); }
+.hero {
+  max-width: 1280px; margin: 0 auto; padding: clamp(28px, 5vw, 64px) max(24px, 2vw);
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(24px, 4vw, 56px); align-items: center;
+}
+.hero p { font-size: 18px; color: var(--soft); }
+.hero code { background: none; padding: 0; }
+.links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 24px 0 0; }
+.links a { padding: 8px 0; font-weight: 600; }
+
+.page {
+  max-width: 1280px; margin: 0 auto; padding: 0 max(24px, 2vw);
+  display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: clamp(32px, 5vw, 72px);
+}
+nav { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; padding: 48px 0 24px; }
+nav a { display: block; padding: 7px 12px; border-radius: 6px; color: var(--soft); text-decoration: none; font-size: 15px; }
+nav a:hover { color: var(--ink); }
+nav a[aria-current] { background: var(--on); color: var(--link); font-weight: 600; }
+main { padding-bottom: 80px; }
+section { padding-top: 48px; }
+section + section { border-top: 1px solid var(--line); margin-top: 48px; }
+
+code { font: .9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--panel); border-radius: 4px; padding: .12em .34em; overflow-wrap: anywhere; }
+.code { position: relative; margin: 0 0 20px; }
+pre { margin: 0; overflow-x: auto; background: #0b1016; color: #dfe6ee; border: 1px solid var(--line); border-radius: 8px; padding: 16px; font-size: 14px; line-height: 1.55; }
+pre code { background: none; padding: 0; font-size: 13.5px; overflow-wrap: normal; }
+.code button {
+  position: absolute; top: 8px; right: 8px; min-height: 32px; padding: 0 12px; cursor: pointer;
+  font: 600 13px/1 inherit; font-family: inherit; color: #dfe6ee; background: #24303c; border: 1px solid #3a4856; border-radius: 6px;
+}
+.code.copy pre { padding-right: 84px; }
+.table { overflow-x: auto; margin: 0 0 20px; }
+table { border-collapse: collapse; width: 100%; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); }
+th { color: var(--soft); font-weight: 600; font-size: 14px; }
+td:first-child { min-width: 130px; }
+.opts td:first-child { min-width: 210px; }
+.note { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; margin: 0 0 20px; max-width: 76ch; }
+.note p:last-child { margin: 0; }
+kbd { font: 600 13px/1 ui-monospace, Menlo, Consolas, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 2px 6px; background: var(--panel); white-space: nowrap; }
+summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+footer { border-top: 1px solid var(--line); margin-top: 48px; padding-top: 24px; color: var(--soft); }
+
+@media (max-width: 900px) {
+  html { scroll-padding-top: 72px; }
+  .hero { grid-template-columns: minmax(0, 1fr); }
+  .page { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  nav { z-index: 1; display: flex; max-height: none; overflow-x: auto; padding: 8px 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+  nav a { flex: none; padding: 10px 12px; }
+}
+@media (max-width: 600px) {
+  .hero, .page { padding-left: 16px; padding-right: 16px; }
+  .stack thead { display: none; }
+  .stack tr { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .stack td { display: block; border: 0; padding: 2px 0; }
+  .stack td:first-child { font-weight: 600; }
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="hero">
+    <div>
+      <h1>iSOV documentation</h1>
+      <p>iSOV lays raw gene expression, a nuclear stain and cell outlines over one another, so you can see whether the segmentation is right. This page covers the viewer, the <code>isov</code> command line and the <code>.isov</code> file format.</p>
+      <div class="links">
+        <a href="https://github.com/xuzhougeng/isov/releases/latest">Download</a>
+        <a href="#quick-start">Quick start</a>
+        <a href="https://github.com/xuzhougeng/isov">Source code</a>
+      </div>
+    </div>
+    <img src="images/missed.en.png" width="1280" height="820" alt="The iSOV viewer. Three tight clusters of pink T cell signal sit between white cell outlines, and none of the three has an outline of its own.">
+  </div>
+</header>
+
+<div class="page">
+<nav aria-label="Sections">
+  <a href="#install">Install</a>
+  <a href="#quick-start">Quick start</a>
+  <a href="#data">Supported data</a>
+  <a href="#viewer">Using the viewer</a>
+  <a href="#errors">What errors look like</a>
+  <a href="#cli">Command line</a>
+  <a href="#format">File format</a>
+  <a href="#troubleshooting">Troubleshooting</a>
+  <a href="#limits">Limits and performance</a>
+  <a href="#build">Build from source</a>
+</nav>
+
+<main>
+
+<section id="install">
+<h2>Install</h2>
+<p>Download a package from <a href="https://github.com/xuzhougeng/isov/releases/latest">Releases</a>. No Python, Conda or HDF5 installation is needed.</p>
+<div class="table"><table class="stack">
+<thead><tr><th>System</th><th>File</th><th>How to install</th></tr></thead>
+<tbody>
+<tr><td>macOS 12 or later, Apple silicon</td><td><code>iSOV-&lt;version&gt;-macos-arm64.dmg</code></td><td>Open it and drag iSOV to Applications</td></tr>
+<tr><td>Windows 10 / 11, 64-bit</td><td><code>iSOV-&lt;version&gt;-windows-x64.zip</code></td><td>Extract the whole folder and double-click <code>isov-viewer.exe</code></td></tr>
+</tbody></table></div>
+<p>The packages are not code-signed yet, so the system blocks the first launch. If you trust the source, allow it once:</p>
+<ul>
+<li><b>macOS:</b> right-click the app in Finder and choose Open. On macOS 15 or later, go to System Settings → Privacy &amp; Security and click Open Anyway.</li>
+<li><b>Windows:</b> choose More info, then Run anyway.</li>
+</ul>
+<p>The Windows zip also contains the command-line tool, <code>isov.exe</code>. The macOS disk image does not; <a href="#build">build it from source</a>.</p>
+<div class="note" id="newer"><p><b>This page describes the current source code.</b> These features were added after v0.1.0 and are not in the packages yet: marker sets, cell metadata, rotation, several named segmentations in one file, contour and mask styles, custom colors, hiding a gene, and switching the language in the window. <a href="#build">Build from source</a> to use them.</p></div>
+</section>
+
+<section id="quick-start">
+<h2>Quick start</h2>
+<ol>
+<li><b>Drop your raw data into the window.</b> The platform is recognized automatically. Add a stain image and cell boundaries in the same dialog if you have them, then click Import.</li>
+<li><b>Type a few marker genes</b>, for example <code>CD3D, TRAC, EPCAM</code>.</li>
+<li><b>Zoom in</b> and look for tight clusters of signal with no outline around them.</li>
+</ol>
+<p>Importing writes one <code>.isov</code> file next to your data. You import each dataset only once; afterwards, open the <code>.isov</code> file directly.</p>
+
+<h3>Try it on simulated data</h3>
+<p>You need <a href="https://docs.astral.sh/uv/">uv</a> and a checkout of the repository. This writes raw files of all four platforms to <code>demo-data</code>:</p>
+<pre><code>uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop/make.py demo-data</code></pre>
+<p>Drop <code>demo-data/stereo.gem.gz</code> into the window, and choose <code>ssdna.tif</code> as the stain image and <code>mask.tif</code> as the cell boundaries. The same with the command line:</p>
+<pre><code>isov import demo-data/stereo.gem.gz -o demo.isov --image demo-data/ssdna.tif --cells demo-data/mask.tif
+isov-viewer demo.isov --genes CD3D,TRAC,EPCAM --center 281,202 --size 85</code></pre>
+<p>The T cell in the middle of the view has no outline.</p>
+</section>
+
+<section id="data">
+<h2>Supported data</h2>
+<h3>Expression</h3>
+<div class="table"><table class="stack">
+<thead><tr><th>Platform</th><th>What to choose</th><th>Good to know</th></tr></thead>
+<tbody>
+<tr><td>Stereo-seq</td><td><code>.gem</code>, <code>.gem.gz</code> or <code>.gef</code> with bin1</td><td>Coordinates are DNB numbers on a 0.5 µm grid</td></tr>
+<tr><td>Visium HD</td><td>The Space Ranger output folder</td><td>Uses the 2 µm squares. Image registration is read from <code>tissue_positions.parquet</code>. Segmentation results in <code>segmented_outputs</code> are found automatically</td></tr>
+<tr><td>BMK S3000</td><td>The folder with <code>matrix.mtx</code>, barcodes, features and <code>barcodes_pos</code></td><td>Positions carry no unit, so they are scaled to a center-to-center spot distance of 3.5 µm. Change the distance for other chips</td></tr>
+<tr><td>Xenium and others</td><td>The output folder, or a csv / parquet file with gene, x and y columns</td><td>Transcripts with QV &lt; 20 are removed if there is a <code>qv</code> column. Xenium cell boundaries are found automatically</td></tr>
+</tbody></table></div>
+<p>Transcript tables are expected in micrometers. If yours are in another unit, use the command line and pass <code>--unit-um</code>; for CosMx pixels that is <code>--unit-um 0.12028</code>.</p>
+
+<h3>Layers</h3>
+<div class="table"><table class="stack">
+<thead><tr><th>Layer</th><th>Formats</th></tr></thead>
+<tbody>
+<tr><td>Stain image</td><td>TIFF (first page), PNG or JPEG; 8- or 16-bit gray, or 8-bit RGB. TIFF with JPEG 2000 compression is not supported</td></tr>
+<tr><td>Cell boundaries</td><td>Label or binary mask (TIFF, PNG), GeoJSON, cellbin GEF, or a vertex table (csv, parquet) with a cell id, x and y. Label images exported from Cellpose, StarDist and similar tools work directly</td></tr>
+<tr><td>Cell metadata</td><td>csv or tsv, optionally gzipped, or parquet; one row per cell. In scanpy, <code>adata.obs.to_csv("obs.csv")</code> is enough</td></tr>
+</tbody></table></div>
+
+<h3>Where images and masks are placed</h3>
+<p>Every layer ends up in one micrometer coordinate system. Unless you say otherwise, an image or mask is placed by the registration that comes with the expression data:</p>
+<ul>
+<li><b>Stereo-seq:</b> one pixel is one spot, 0.5 µm, starting at the same corner.</li>
+<li><b>Visium HD:</b> pixels of the full-resolution image given to Space Ranger.</li>
+<li><b>BMK S3000:</b> one pixel is one unit of the positions file.</li>
+<li><b>Xenium and other transcript tables:</b> there is no registration, so you must give the pixel size.</li>
+</ul>
+<p>To place a layer yourself, tick "Set the image position manually" in the import dialog, or pass <code>--um-per-px</code> and, if needed, <code>--offset-um</code>. Vertex tables are read as micrometers unless you give a pixel size.</p>
+
+<h3>How metadata is matched to cells</h3>
+<p>The table needs a column of cell identifiers, such as <code>cell_id</code>. If there is none, <code>barcode</code> or an unnamed index column is used. Identifiers must match those of the boundary layer. For a label mask, that is the pixel value.</p>
+<p>Number columns become continuous values. Text columns become categories, with up to 256 different values. A column of whole numbers counts as categories when it has at most 50 different values that each appear at least 4 times on average; you can switch this in the viewer.</p>
+</section>
+
+<section id="viewer">
+<h2>Using the viewer</h2>
+<h3>Moving around</h3>
+<div class="table"><table>
+<thead><tr><th>Action</th><th>How</th></tr></thead>
+<tbody>
+<tr><td>Move</td><td>Drag, scroll with two fingers on a trackpad, or use the arrow keys</td></tr>
+<tr><td>Zoom</td><td>Mouse wheel, pinch, double-click, <kbd>+</kbd> <kbd>-</kbd></td></tr>
+<tr><td>Whole slide</td><td><kbd>F</kbd></td></tr>
+<tr><td>Rotate</td><td>Enter an angle at the top left, drag with <kbd>Shift</kbd> held, or rotate with two fingers</td></tr>
+<tr><td>Hide outlines and colors</td><td>Hold <kbd>Space</kbd></td></tr>
+<tr><td>Identify a cell</td><td>Point at it</td></tr>
+</tbody></table></div>
+<p>Rotation changes only the display. Coordinates stay those of the file, in micrometers.</p>
+
+<h3>Genes and marker sets</h3>
+<p>Type gene names into the box, separated by commas. Each gene gets its own color. Click the eye next to a gene, or its name, to hide it; click again to bring it back with the same color.</p>
+<p>Single genes are often too sparse to reveal a cell. A marker set draws several genes in one color and adds up their UMIs at each position. Click "New marker set…", or type a name and its genes into the gene box:</p>
+<pre><code>Microglia: Csf1r, Cx3cr1, Tmem119</code></pre>
+<p>To change a color, click the dot next to a gene or marker set and pick one, or type a code such as <code>#FF8800</code>.</p>
+
+<h3>Cell boundaries</h3>
+<p>One file can hold the boundaries of several programs, for example the platform's own, Cellpose and StarDist. Name each one when you import it, then tick a name on the left to switch while staying at the same place. They are shown one at a time.</p>
+<p>Each set can be drawn as a contour, a filled mask, or both, with a color and opacity of its own. Touching cells merge in a plain mask; turn on the contour as well to see where they meet.</p>
+
+<h3>Coloring cells by metadata</h3>
+<figure>
+<img src="images/types.en.png" width="1280" height="820" loading="lazy" alt="The viewer with every cell filled by cell type: basal, luminal, tumor core and tumor edge. The slide is rotated by 18 degrees.">
+<figcaption>Simulated cell types on a slide rotated by 18°.</figcaption>
+</figure>
+<p>Pick a column under "Cell metadata". For categories, click a legend entry to hide or show that class. Continuous values are scaled between the 2nd and 98th percentiles. If whole numbers were taken for the wrong kind, toggle "Show as categories".</p>
+<p>To add metadata, a stain or more boundaries to a file that is already open, click "Add stain, boundaries, metadata…".</p>
+
+<h3>Is an empty area really empty?</h3>
+<p>Point at it. For Visium HD and BMK S3000, the viewer tells you whether there is a capture spot at that position. Visium HD also records whether the spot lies in tissue. Stereo-seq and Xenium files contain no list of capture spots, so for them the reason stays unknown.</p>
+
+<h3>What is kept</h3>
+<p>Marker sets, colors and drawing styles last until you close the file and are not saved in it. Stain images, boundaries and metadata are part of the file. The interface language is remembered; switch it at the top of the window.</p>
+</section>
+
+<section id="errors">
+<h2>What errors look like</h2>
+<p>Choose markers that should not occur in the same cell, such as T cell and epithelial genes, and compare them with the stain and the outlines.</p>
+<figure>
+<a href="paper/figures/figure2.png"><img src="paper/figures/figure2.png" width="2184" height="1300" loading="lazy" alt="Eight panels. Top: the same missed T cell in Stereo-seq, Visium HD, BMK S3000 and Xenium data. Bottom: correct outlines, a T cell absorbed by a neighbour, two cells merged, and outlines shifted by 5 micrometers."></a>
+<figcaption>Simulated tissue. Top: the same missed T cell on four platforms. Bottom: correct outlines and three kinds of error. Select the image to enlarge it.</figcaption>
+</figure>
+<div class="table"><table class="stack">
+<thead><tr><th>Error</th><th>What you see</th></tr></thead>
+<tbody>
+<tr><td>Missed cell</td><td>A nucleus with a tight cluster of markers and no outline around it</td></tr>
+<tr><td>Absorbed cell</td><td>One outline that stretches to take in a second, smaller nucleus with markers of another cell type</td></tr>
+<tr><td>Merged cells</td><td>One outline around two nuclei</td></tr>
+<tr><td>Shifted outlines</td><td>All outlines in an area are displaced from their nuclei in the same direction. Check the pixel size and offset of the mask first</td></tr>
+</tbody></table></div>
+<p>iSOV shows the evidence and leaves the judgement to you. It does not score the segmentation or mark errors.</p>
+</section>
+
+<section id="cli">
+<h2>Command line</h2>
+<p><code>isov</code> reads the same files as the viewer and is made for scripts and agents. It never asks questions.</p>
+<ul>
+<li><b>Standard output</b> carries one JSON object per command, or a table with <code>query --format tsv</code>.</li>
+<li><b>Standard error</b> carries one JSON object per line: progress and errors. <code>--quiet</code> turns progress off.</li>
+<li><b>Coordinates</b> are micrometers, with x to the right and y down. Boxes are <code>X0,Y0,X1,Y1</code>.</li>
+</ul>
+
+<h3>A typical session</h3>
+<pre><code># What is this data? The answer includes a ready-to-run import command
+isov info raw_data/
+
+# Import it with a stain, boundaries and cell metadata
+isov import raw_data/ -o s.isov --image dapi.tif --cells mask.tif --metadata obs.csv
+
+# Find gene names, then draw a place as a PNG
+isov genes s.isov --search CD3
+isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200,3100 --size 80 -o roi.png
+
+# Let a person judge the same place
+isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200,3100 --size 80</code></pre>
+
+<h3>Commands</h3>
+<div class="table"><table class="stack">
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>isov info PATH</code></td><td>Describes an iSOV file, or identifies raw data and gives the import command</td></tr>
+<tr><td><code>isov import INPUT -o OUT</code></td><td>Converts raw platform data into one iSOV file</td></tr>
+<tr><td><code>isov add FILE</code></td><td>Adds stain images, boundaries or metadata to an existing file</td></tr>
+<tr><td><code>isov genes FILE</code></td><td>Lists genes by total UMI</td></tr>
+<tr><td><code>isov query FILE</code></td><td>Returns the expression records of some genes inside a box</td></tr>
+<tr><td><code>isov cells FILE</code></td><td>Returns the cells whose outline touches a box, with their metadata</td></tr>
+<tr><td><code>isov render FILE -o PNG</code></td><td>Draws expression, stain and boundaries of a region</td></tr>
+</tbody></table></div>
+
+<h3>import and add</h3>
+<div class="table"><table class="stack opts">
+<thead><tr><th>Option</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>--image [NAME=]PATH</code></td><td>Stain image; repeatable. Named after the file unless you give a name</td></tr>
+<tr><td><code>--cells [NAME=]PATH</code></td><td>Cell boundaries; repeatable, for example once per segmentation program</td></tr>
+<tr><td><code>--um-per-px UM</code></td><td>Pixel size of the given images and masks. Leave it out to use the platform registration</td></tr>
+<tr><td><code>--offset-um X,Y</code></td><td>Position of the top-left pixel; needs <code>--um-per-px</code></td></tr>
+<tr><td><code>--metadata PATH</code></td><td>One row per cell; repeatable. A column of the same name is replaced</td></tr>
+<tr><td><code>--metadata-layer NAME</code></td><td>Boundary layer the metadata describes. Default: the last <code>--cells</code>, else the first layer in the file</td></tr>
+<tr><td><code>--sample NAME</code></td><td>Sample name stored in the file (<code>import</code> only)</td></tr>
+<tr><td><code>--pitch-um UM</code></td><td>Center-to-center spot distance, for matrix folders. Default 3.5 (<code>import</code> only)</td></tr>
+<tr><td><code>--unit-um UM</code></td><td>Micrometers per coordinate unit, for transcript tables. Default 1 (<code>import</code> only)</td></tr>
+<tr><td><code>--overwrite</code></td><td>Replace the output if it exists (<code>import</code> only)</td></tr>
+</tbody></table></div>
+<p>Pixel size and offset apply to every image and mask of the same command. If they differ, add the layers in separate <code>isov add</code> commands. A failed or cancelled import leaves no partial file, and <code>add</code> replaces the original only after it succeeds.</p>
+<pre><code>isov add s.isov --cells Cellpose=run1/mask.tif --cells StarDist=run2/mask.tif</code></pre>
+
+<h3>genes, query and cells</h3>
+<div class="table"><table class="stack opts">
+<thead><tr><th>Option</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>genes --search TEXT</code></td><td>Part of a gene name or id, ignoring case</td></tr>
+<tr><td><code>query --genes A,B</code></td><td>Gene names or ids; required</td></tr>
+<tr><td><code>query --bbox BOX</code></td><td>Default: the whole slide</td></tr>
+<tr><td><code>query --level N</code></td><td>0 is native resolution. Each level merges 2 × 2 spots</td></tr>
+<tr><td><code>query --format json|tsv</code></td><td>The table has no row limit</td></tr>
+<tr><td><code>cells --bbox BOX</code></td><td>Required</td></tr>
+<tr><td><code>cells --layer NAME</code></td><td>Default: the first boundary layer</td></tr>
+<tr><td><code>cells --vertices</code></td><td>Include the outline of every cell</td></tr>
+<tr><td><code>--limit N</code></td><td>Most rows to return: 50 for <code>genes</code>, 2000 for <code>query</code>, 500 for <code>cells</code>. <code>truncated</code> tells you if there were more</td></tr>
+</tbody></table></div>
+<pre><code>$ isov query demo.isov --genes CD3D --bbox 270,190,290,210 --limit 3
+{"bbox_um":[270.0,190.0,290.0,210.0],"bin_um":0.5,"capture_spots":null,
+ "columns":["gene","x_um","y_um","umi"],
+ "rows":[["CD3D",281.25,199.75,1],["CD3D",279.25,200.25,1],["CD3D",281.25,200.25,1]],
+ "total_rows":8,"truncated":true,"umi_by_gene":{"CD3D":8}}</code></pre>
+<p>The output is one line; it is wrapped here to fit. Positions are the centers of spots. <code>capture_spots</code> says why an area may be empty: <code>null</code> means the platform gives no list of capture spots; all zero means there is no capture spot there; otherwise the spots exist and a missing record means nothing was detected.</p>
+
+<h3>render</h3>
+<div class="table"><table class="stack opts">
+<thead><tr><th>Option</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>--genes A,B</code></td><td>One color per gene, reported in the result</td></tr>
+<tr><td><code>--markers NAME:A,B</code></td><td>Several genes in one color; repeatable</td></tr>
+<tr><td><code>--colors C1,C2</code></td><td>Color codes for <code>--genes</code> and then <code>--markers</code>, in order</td></tr>
+<tr><td><code>--bbox BOX</code></td><td>Region to draw. Default: the whole slide</td></tr>
+<tr><td><code>--center X,Y --size UM</code></td><td>A square region, instead of <code>--bbox</code></td></tr>
+<tr><td><code>--px N</code></td><td>Longer side of the PNG, 64 to 8192. Default 1200</td></tr>
+<tr><td><code>--image NAME</code></td><td>Stain layer. Default: the first one; <code>none</code> hides it</td></tr>
+<tr><td><code>--cells NAME</code></td><td>Boundary layer. Default: the first one; <code>none</code> hides it</td></tr>
+<tr><td><code>--cells-style STYLE</code></td><td><code>contour</code> (default), <code>mask</code> or <code>both</code></td></tr>
+<tr><td><code>--cells-color COLOR</code></td><td>Default: white, or black on a color stain</td></tr>
+<tr><td><code>--image-opacity</code>, <code>--contour-opacity</code>, <code>--mask-opacity</code></td><td>0 to 1. Defaults 0.8, 0.85 and 0.5</td></tr>
+</tbody></table></div>
+<p><code>isov render</code> does not draw metadata colors or rotate yet.</p>
+
+<h3>Opening the viewer from a script</h3>
+<p><code>isov-viewer FILE</code> takes <code>--genes</code>, <code>--markers</code>, <code>--colors</code>, <code>--center</code>, <code>--size</code>, <code>--cells</code>, <code>--cells-style</code> and <code>--cells-color</code> with the meanings above, and also:</p>
+<div class="table"><table class="stack opts">
+<thead><tr><th>Option</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>--color-by COLUMN</code></td><td>Metadata column that colors the cells</td></tr>
+<tr><td><code>--rotate DEGREES</code></td><td>Turn the slide clockwise</td></tr>
+</tbody></table></div>
+<p>In the viewer, <code>--size</code> is the height of the view and defaults to 100 µm. Set the environment variable <code>ISOV_LANG</code> to <code>en</code> or <code>zh</code> to override the interface language.</p>
+
+<h3 id="exit-codes">Exit codes and errors</h3>
+<div class="table"><table>
+<thead><tr><th>Exit code</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>Success</td></tr>
+<tr><td>1</td><td>Internal or I/O failure</td></tr>
+<tr><td>2</td><td>Invalid arguments</td></tr>
+<tr><td>3</td><td>Problem with the input; read <code>error.hint</code></td></tr>
+</tbody></table></div>
+<p>An error has a stable <code>code</code> to branch on and, in most cases, a <code>hint</code> that says how to fix it:</p>
+<pre><code>{"error":{"code":"gene_not_found","hint":"similar names: CD3E, CD3D","message":"gene \"CD3X\" is not in this file"}}</code></pre>
+</section>
+
+<section id="format">
+<h2>File format</h2>
+<p>An <code>.isov</code> file is standard HDF5, format version 1.0. It uses only the built-in shuffle and deflate filters, so h5py, rhdf5 in R and other HDF5 libraries read it without plugins. This section describes the same format as the Chinese <a href="FORMAT.md">FORMAT.md</a>.</p>
+
+<h3>Coordinates</h3>
+<ul>
+<li><b>Physical coordinates</b> are micrometers, with x to the right and y down. Every layer ends up in this system.</li>
+<li><b>Grid coordinates</b> <code>(ix, iy)</code> are non-negative integers. <code>x_um = origin_x + ix * unit_um</code> is the top-left corner of a grid cell.</li>
+<li>For regular arrays such as Stereo-seq and Visium HD, <code>unit_um</code> is the spot distance and coordinates are lossless. Irregular spots and single molecules are quantized to a <code>unit_um</code> far below the localization precision, 0.1 µm by default.</li>
+<li><code>spot_shape</code> and <code>spot_um</code> keep the true shape and size of what was measured. Three UMIs in a 2 µm square are not three precisely located molecules.</li>
+</ul>
+
+<h3>Structure</h3>
+<p>G is the number of genes, B of blocks, N of records, T of tiles with capture spots, P of capture spots, C of cells, V of vertices and K of categories.</p>
+<pre><code>/                      attributes format="iSOV", version="1.0", platform, sample,
+                            unit_um, origin_um[2], width, height, tile_size,
+                            spot_shape ("square" | "circle" | "point"), spot_um,
+                            n_records, total_count,
+                            pixel_transform[6] (optional) default transform from
+                            full-resolution image pixels to micrometers
+/genes
+    id, name           string [G]
+    total              u64 [G]      total UMIs of the gene
+    record_ptr         u64 [G+1]    range of the gene in /records
+    block_ptr          u64 [G+1]    range of the gene in /blocks
+/blocks                gene × tile index, one entry per non-empty combination
+    tile               u32 [B]      Morton code of the tile
+    n                  u32 [B]      number of records in the block
+/records               raw expression, the only authoritative data
+    pos                u16 or u32 [N]   position in the tile = ly * tile_size + lx
+    count              u8 [N]
+/density               UMI sum over all genes, as a pyramid
+    attributes base_level, n_levels
+    level_&lt;k&gt;          u32 [h, w]   each cell covers 2^k × 2^k grid cells
+/capture               optional list of capture spots, only if the platform gives one
+    attributes n_in_tissue, n_outside_tissue, n_tissue_unknown
+    tile               u32 [T]      Morton codes of tiles with capture spots, ascending
+    n                  u32 [T]      number of capture spots in the tile
+    pos                u16 or u32 [P]   position in the tile, same type and meaning as /records/pos
+    state              u8 [P]       1 = outside tissue, 2 = in tissue, 3 = not stated
+/images/&lt;name&gt;         optional, any number
+    attributes transform[6], window[2], width, height, n_levels
+    level_&lt;k&gt;          u8 or u16, [h, w] or [h, w, 3], each level half the size
+/segmentations/&lt;name&gt;  optional, any number, one group per segmentation
+    attributes n_cells, tile_um, max_radius_um, median_diameter_um,
+               source (optional) name of the imported file
+    cell_id            string [C]
+    tile               u32 [C]      Morton code of the tile holding the cell center, ascending
+    vertex_ptr         u64 [C+1]
+    vertices           f32 [V, 2]   micrometers; the first vertex is not repeated at the end
+    center             f32 [C, 2]   optional, always present with metadata. Center of the
+                                    bounding box of the cell, micrometers
+    metadata/&lt;column&gt;  optional, any number. One value per cell, in the order of cell_id
+        attribute kind ("continuous" | "category")
+        value          f32 [C]      continuous only. NaN = no data
+        label          string [K]   category only. Names of the classes, K ≤ 256
+        code           u16 [C]      category only. Index into label, 65535 = no data</code></pre>
+<p><code>transform = [a, b, c, d, e, f]</code> maps image pixels to micrometers: <code>x = a*px + b*py + c</code>, <code>y = d*px + e*py + f</code>.</p>
+
+<h3>Order of records</h3>
+<p>Records are sorted by gene, then by the Morton code (Z-order) of the tile, then by position in the tile. Two properties follow:</p>
+<ol>
+<li>All records of a gene are contiguous.</li>
+<li>The records of a gene inside any quadtree node are contiguous too. Node <code>(X, Y)</code> at level L covers the Morton codes from <code>morton(X,Y) &lt;&lt; 2L</code> up to, but not including, <code>(morton(X,Y)+1) &lt;&lt; 2L</code>. Two binary searches in that gene's part of <code>/blocks/tile</code> find the range.</li>
+</ol>
+<p>A view of the whole slide and a view of one cell therefore use the same read path.</p>
+
+<h3>Counts are additive</h3>
+<p>The same gene may have several records at the same position, and the true count is their sum. That is why <code>count</code> can stay a uint8: a count of 300 is stored as 255 + 45. <b>Readers must add records up, never overwrite.</b></p>
+
+<h3>Capture spots</h3>
+<p><code>/records</code> holds only non-zero counts, so expression alone cannot explain an empty area:</p>
+<div class="table"><table class="stack">
+<thead><tr><th>Situation</th><th>In the file</th></tr></thead>
+<tbody>
+<tr><td>A capture spot that did not detect the gene</td><td>The position is in <code>/capture</code> but not in <code>/records</code></td></tr>
+<tr><td>No capture spot</td><td>The position is not in <code>/capture</code></td></tr>
+<tr><td>A capture spot outside tissue</td><td><code>state = 1</code> in <code>/capture</code></td></tr>
+</tbody></table></div>
+<p><code>/capture</code> is sorted by the Morton code of the tile, then by position, and each position appears once. The spots of tile i are the <code>n[i]</code> entries of <code>pos</code> and <code>state</code> that start at <code>sum(n[:i])</code>. Grid cell <code>(ix, iy)</code> is the top-left corner of a spot; its center is <code>origin + (ix + 0.5, iy + 0.5) * unit_um</code>.</p>
+<p>Without a <code>/capture</code> group, the reason for an empty area is <b>unknown</b>. Readers must not treat it as "no capture spot".</p>
+<div class="table"><table class="stack">
+<thead><tr><th>Platform</th><th><code>/capture</code></th><th>Source</th></tr></thead>
+<tbody>
+<tr><td>Visium HD</td><td>Yes, in and outside tissue</td><td>All squares in <code>tissue_positions.parquet</code> and its <code>in_tissue</code> column</td></tr>
+<tr><td>Matrix + positions (BMK S3000 and others)</td><td>Yes</td><td>Spots with a position. The six-column Visium layout says whether a spot is in tissue; all others are stored as 3</td></tr>
+<tr><td>Stereo-seq (GEM, GEF)</td><td>No</td><td>The files hold only non-zero records, with no list of DNBs and no tissue area</td></tr>
+<tr><td>Transcripts (Xenium and others)</td><td>No</td><td>Single-molecule imaging has no capture spots</td></tr>
+</tbody></table></div>
+
+<h3>Segmentations and metadata</h3>
+<p>Each set of boundaries is a group under <code>/segmentations</code>, named by the user. Names are unique and contain no <code>/</code>. The sets are independent: the same <code>cell_id</code> in two groups does <b>not</b> mean the same cell. Within one group, several outlines may share a <code>cell_id</code>, such as the separate pieces of a cell in a mask, and each piece carries the same metadata.</p>
+<p>Metadata belongs to one boundary layer, because a different segmentation yields different cells. A <code>/</code> in a column name is written as <code>_</code>. <code>kind</code> is only the default view, and readers may let the user switch it. Colors, opacity and drawing style are not stored.</p>
+
+<h3>Read a gene with Python</h3>
+<pre><code class="py">import h5py, numpy as np
+
+def morton_decode(c):
+    def squash(v):
+        v = v &amp; 0x55555555
+        v = (v | v &gt;&gt; 1) &amp; 0x33333333
+        v = (v | v &gt;&gt; 2) &amp; 0x0F0F0F0F
+        v = (v | v &gt;&gt; 4) &amp; 0x00FF00FF
+        return (v | v &gt;&gt; 8) &amp; 0x0000FFFF
+    return squash(c), squash(c &gt;&gt; 1)
+
+with h5py.File("sample.isov") as f:
+    T = int(f.attrs["tile_size"])
+    g = list(f["genes/name"].asstr()[:]).index("CD3D")
+    r0, r1 = f["genes/record_ptr"][g:g+2]
+    b0, b1 = f["genes/block_ptr"][g:g+2]
+    tx, ty = morton_decode(np.repeat(f["blocks/tile"][b0:b1], f["blocks/n"][b0:b1]))
+    pos = f["records/pos"][r0:r1].astype("u4")
+    # grid coordinates; add up umi where a position repeats
+    x, y, umi = tx * T + pos % T, ty * T + pos // T, f["records/count"][r0:r1]</code></pre>
+
+<h3>Read capture spots</h3>
+<pre><code class="py">with h5py.File("sample.isov") as f:
+    if "capture" in f:  # without this group, the reason for empty areas is unknown
+        T, unit, origin, c = int(f.attrs["tile_size"]), f.attrs["unit_um"], f.attrs["origin_um"], f["capture"]
+        tx, ty = morton_decode(np.repeat(c["tile"][:], c["n"][:]))
+        pos = c["pos"][:].astype("u4")
+        x_um = (tx * T + pos % T + 0.5) * unit + origin[0]  # spot centers
+        y_um = (ty * T + pos // T + 0.5) * unit + origin[1]
+        in_tissue = c["state"][:] == 2</code></pre>
+
+<h3>Read cell boundaries and metadata</h3>
+<pre><code class="py">with h5py.File("sample.isov") as f:
+    for name, s in f["segmentations"].items() if "segmentations" in f else []:
+        ids, ptr, v = s["cell_id"].asstr()[:], s["vertex_ptr"][:], s["vertices"][:]
+        outlines = [v[a:b] for a, b in zip(ptr, ptr[1:])]  # one per id, micrometers
+        obs = {"cell_id": ids}
+        for column, c in s["metadata"].items() if "metadata" in s else []:
+            if c.attrs["kind"] == "continuous":
+                obs[column] = c["value"][:]
+            else:
+                label = np.append(c["label"].asstr()[:].astype(object), None)
+                obs[column] = label[np.minimum(c["code"][:], len(label) - 1)]
+        print(name, s.attrs.get("source"), len(ids), list(obs))</code></pre>
+</section>
+
+<section id="troubleshooting">
+<h2>Troubleshooting</h2>
+<p>The command line reports these codes. The viewer shows the same message and hint in its import dialog.</p>
+<div class="table"><table class="stack opts">
+<thead><tr><th>Code</th><th>What to do</th></tr></thead>
+<tbody>
+<tr><td><code>unrecognized_input</code></td><td>Choose one of the files or folders listed under <a href="#data">Supported data</a>. A GEF must contain bin1</td></tr>
+<tr><td><code>missing_column</code></td><td>The hint lists the columns found in the table. Rename yours to a common name, such as <code>gene</code>, <code>x</code>, <code>y</code> or <code>cell_id</code></td></tr>
+<tr><td><code>missing_pixel_size</code></td><td>There is no registration for this image. Pass <code>--um-per-px</code>, or set the position manually in the dialog</td></tr>
+<tr><td><code>unsupported_image</code></td><td>Save the image as 8- or 16-bit gray or 8-bit RGB. A 32-bit image is usually a label mask: add it as cell boundaries</td></tr>
+<tr><td><code>metadata_no_match</code></td><td>No identifier in the table matches a cell. The hint shows one example from each side</td></tr>
+<tr><td><code>duplicate_layer</code></td><td>Give the layer another name, for example <code>--cells Cellpose=mask.tif</code></td></tr>
+<tr><td><code>no_cell_boundaries</code></td><td>This GEF holds only expression. Use the <code>.cellbin.gef</code> file</td></tr>
+<tr><td><code>barcodes_do_not_match</code></td><td>Take the matrix and the positions from the same output level</td></tr>
+<tr><td><code>output_exists</code></td><td>Choose another path, or pass <code>--overwrite</code></td></tr>
+<tr><td><code>not_isov</code></td><td>This is not an iSOV file. If it is raw platform data, import it first</td></tr>
+</tbody></table></div>
+<h3>The stain or the outlines are shifted</h3>
+<p>Import the layer again with a pixel size and the position of its top-left pixel. For a GEM file with <code>OffsetX</code> or <code>OffsetY</code> in its header, coordinates are kept as written, so a cropped image may need that offset.</p>
+<h3>Cells have no outlines at low zoom</h3>
+<p>Outlines appear once cells are large enough to draw. Zoom in.</p>
+<h3>Something else</h3>
+<p><a href="https://github.com/xuzhougeng/isov/issues">Open an issue</a> with the error message and the platform of your data.</p>
+</section>
+
+<section id="limits">
+<h2>Limits and performance</h2>
+<p>iSOV does not run segmentation, edit outlines, reassign transcripts, export cell matrices or decide where the errors are. The Windows version is cross-compiled and has not been verified on a real machine yet. There are no packages for Intel Macs or Linux.</p>
+<p>Data stays on disk and only the current view is read. The table shows a simulated 1 cm² Stereo-seq chip with 25,000 genes on an Apple M6 with 24 GB of memory, with the files in the system cache. Real chips have not been measured yet.</p>
+<div class="table"><table>
+<thead><tr><th></th><th>303 million records</th><th>958 million records</th></tr></thead>
+<tbody>
+<tr><td>Import: time / peak memory</td><td>11 s / 0.60 GB</td><td>35 s / 0.62 GB</td></tr>
+<tr><td>File size: GEF → iSOV</td><td>1.10 → 0.70 GB</td><td>3.25 → 1.83 GB</td></tr>
+<tr><td>Open a file</td><td>3 ms</td><td>3 ms</td></tr>
+<tr><td>Read a typical gene, whole slide (median)</td><td>0.3 ms</td><td>0.3 ms</td></tr>
+<tr><td>Read the most abundant gene, whole slide</td><td>44 ms</td><td>59 ms</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="build">
+<h2>Build from source</h2>
+<p>You need Rust 1.92 or later. HDF5 and other system libraries are not required.</p>
+<pre><code>git clone https://github.com/xuzhougeng/isov.git
+cd isov
+cargo build --release</code></pre>
+<p>This gives you <code>target/release/isov-viewer</code> and <code>target/release/isov</code>. Run the tests with <code>cargo test --release</code>.</p>
+<footer>All images on this page are real output of the software, drawn from simulated data.</footer>
+</section>
+
+</main>
+</div>
+
+<script>
+{
+  for (const pre of document.querySelectorAll('pre')) {
+    const box = document.createElement('div'), button = document.createElement('button');
+    box.className = 'code copy';
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(pre.textContent);
+        button.textContent = 'Copied';
+      } catch {
+        getSelection().selectAllChildren(pre);
+        button.textContent = 'Selected';
+      }
+      setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+    });
+    pre.tabIndex = 0;
+    pre.replaceWith(box);
+    box.append(pre, button);
+  }
+
+  const links = [...document.querySelectorAll('nav a')];
+  const sections = links.map(a => document.querySelector(a.hash));
+  const nav = document.querySelector('nav');
+  let current;
+  const mark = () => {
+    const end = innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
+    const i = end ? sections.length - 1 : Math.max(0, sections.findLastIndex(s => s.getBoundingClientRect().top < innerHeight / 4));
+    if (i === current) return;
+    links[current]?.removeAttribute('aria-current');
+    links[current = i].setAttribute('aria-current', 'true');
+    nav.scrollTo({ left: links[i].offsetLeft - nav.offsetLeft - 16 });
+  };
+  addEventListener('scroll', mark, { passive: true });
+  addEventListener('resize', mark);
+  mark();
+}
+</script>
+</body>
+</html>
