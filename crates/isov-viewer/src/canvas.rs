@@ -4,10 +4,10 @@ use std::collections::HashSet;
 
 use eframe::egui::{Pos2, Rect, Vec2};
 use eframe::wgpu;
-use isov_core::{Affine, Segmentation, SpotShape, display};
+use isov_core::{Affine, IsovFile, Segmentation, SpotShape, display};
 
 use crate::gpu::{Command, Uniform};
-use crate::tiles::{Column, DENSITY_TILE, IMAGE_TILE, Key, Source, Tiles};
+use crate::tiles::{Column, DENSITY_TILE, IMAGE_TILE, Key, Paint, Source, Tiles};
 
 /// 视野：画布中心对应的位置和缩放。
 #[derive(Clone, Copy, Debug)]
@@ -81,14 +81,14 @@ pub struct GeneLayer {
     pub name: Option<String>,
     /// 按用户写的顺序，不重复。
     pub genes: Vec<u32>,
-    pub color: usize,
+    pub color: [u8; 3],
     pub visible: bool,
 }
 
 /// 按 metadata 给细胞着色。
 pub struct CellColors {
     pub column: Column,
-    pub opacity: f32,
+    pub visible: bool,
     /// 隐藏的分类。
     pub hidden: HashSet<usize>,
     /// 色表。读到数据后生成，隐藏的分类变化时清空重建。
@@ -102,8 +102,40 @@ pub struct Layers {
     pub image: Option<u32>,
     pub image_opacity: f32,
     pub image_gain: f32,
+    /// 正在看的那套细胞边界。同时只看一套，换着看。
     pub cells: Option<u32>,
+    /// 每套边界各自的颜色；`None` 按背景明暗自动选黑或白。
+    pub cell_colors: Vec<Option<[u8; 3]>>,
+    pub contour: bool,
+    pub contour_opacity: f32,
+    /// 没有选 metadata 时，是否把细胞填成单色。
+    pub mask: bool,
+    /// 单色填充和 metadata 着色共用。
+    pub mask_opacity: f32,
+    /// 用 metadata 的颜色填充，代替单色。
     pub colors: Option<CellColors>,
+}
+
+impl Layers {
+    /// 背景是不是浅色的彩色染色（H&E）。
+    fn bright(&self, file: &IsovFile) -> bool {
+        self.image.is_some_and(|i| file.images[i as usize].channels == 3) && self.image_opacity > 0.4
+    }
+
+    /// “填充”的开关。选了 metadata 时管的是它的颜色，取消后单色填充仍是原来的状态。
+    pub fn filled(&mut self) -> &mut bool {
+        self.colors.as_mut().map_or(&mut self.mask, |c| &mut c.visible)
+    }
+
+    /// 一套细胞边界实际画成的颜色。
+    pub fn cell_color(&self, layer: u32, file: &IsovFile) -> [u8; 3] {
+        self.cell_colors[layer as usize].unwrap_or_else(|| display::cell_color(self.bright(file)))
+    }
+}
+
+fn rgba([r, g, b]: [u8; 3], opacity: f32) -> [f32; 4] {
+    let [r, g, b] = [r, g, b].map(|c| c as f32 / 255.0);
+    [r, g, b, opacity]
 }
 
 /// 画出来之后才知道的信息，供状态栏使用。
@@ -198,7 +230,7 @@ impl Painter<'_> {
         }
     }
 
-    fn genes(&mut self, genes: &[u32], color: usize, level: u32, mark_scale: f32) {
+    fn genes(&mut self, genes: &[u32], color: [u8; 3], level: u32, mark_scale: f32) {
         let Some((id, set)) = self.tiles.genes(genes) else { return };
         let (g, size) = (self.tiles.file().geometry, [self.tiles.file().width, self.tiles.file().height]);
         let top = self.tiles.file().top_level();
@@ -209,7 +241,6 @@ impl Painter<'_> {
         let corners = [[v[0] - pad, v[1] - pad], [v[2] + pad, v[3] + pad]]
             .map(|p| [0, 1].map(|k| (p[k] - g.origin_um[k]) / g.unit_um));
         let Some([x0, y0, x1, y1]) = cover(&corners, node_units(level), size) else { return };
-        let [r, gr, b] = display::PALETTE[color % display::PALETTE.len()].map(|c| c as f32 / 255.0);
         for (x, y) in near_first(x0, y0, x1, y1) {
             if set.records_in(level, x, y) == 0 {
                 continue;
@@ -236,7 +267,7 @@ impl Painter<'_> {
             let radius = (display::mark_um(&g, l) * self.scale / 2.0).max(least) * mark_scale as f64;
             let round = g.spot_shape != SpotShape::Square || radius <= least * 1.01;
             let params = [radius as f32, display::full_scale(&set, l), round as u32 as f32, 0.0];
-            let mut u = self.uniform(o, self.turn([bin, 0.0]), self.turn([0.0, bin]), [r, gr, b, 1.0], params);
+            let mut u = self.uniform(o, self.turn([bin, 0.0]), self.turn([0.0, bin]), rgba(color, 1.0), params);
             // 用粗一层代替时只画这个节点范围内的格子，不与旁边已经读好的重叠。
             let side = g.tile_size as f32 / (1u64 << up) as f32;
             let [cx, cy] = [x, y].map(|v| (v % (1 << up)) as f32 * side);
@@ -260,44 +291,40 @@ impl Painter<'_> {
         range(v[1], v[3]).flat_map(|y| range(v[0], v[2]).map(move |x| (x, y))).map(|(x, y)| tile(x, y)).collect()
     }
 
-    fn cells(&mut self, layer: u32, dark_lines: bool, shown: &mut Shown) {
+    /// 细胞轮廓。只填充时不画线，但仍要读取边界，指针才能指到细胞。
+    fn cells(&mut self, layer: u32, line: Option<[f32; 4]>, shown: &mut Shown) {
         let Some(seg) = self.tiles.segmentation(layer) else { return };
         if seg.median_diameter_um * self.camera.scale < display::MIN_CELL_PX {
-            shown.cells_too_small = true;
+            shown.cells_too_small = line.is_some();
             return;
         }
-        let color = if dark_lines { [0.08, 0.08, 0.12, 0.9] } else { [1.0, 1.0, 1.0, 0.85] };
         let half = (0.6 * self.scale / self.camera.scale) as f32;
         for (level, x, y, corner) in self.cell_tiles(&seg) {
             let key = Key { source: Source::Cells(layer), level, x, y };
             let Some(tile) = self.tiles.get(key) else { continue };
             let Some(shape) = tile.shape.clone() else { continue };
+            shown.cell_tiles.push(key);
+            let Some(color) = line else { continue };
             let u = self.uniform(self.px(corner), self.turn([1.0, 0.0]), self.turn([0.0, 1.0]), color, [half, 0.0, 0.0, 0.0]);
             self.out.push(Command { shape, uniform: u, lut: None });
-            shown.cell_tiles.push(key);
         }
     }
 
-    /// 按 metadata 填色。细胞太小时每个画成一个圆点，看全片也能看到分布。
-    fn fill(&mut self, colors: &CellColors) {
-        let column = colors.column;
-        let Some(seg) = self.tiles.segmentation(column.layer) else { return };
-        if self.tiles.coloring(column).is_none() || colors.lut.is_none() {
-            return;
-        }
+    /// 填满细胞内部。细胞太小时每个画成一个圆点，看全片也能看到分布。
+    fn fill(&mut self, paint: Paint, lut: &wgpu::BindGroup, color: [f32; 4]) {
+        let Some(seg) = self.tiles.segmentation(paint.layer()) else { return };
         let size = seg.median_diameter_um * self.camera.scale;
         let ppp = self.scale / self.camera.scale;
         let (tiles, radius) = if size < display::MIN_CELL_PX {
-            (vec![(Source::Dots(column), 0, 0, 0, [0.0; 2])], (size / 2.0).max(display::MIN_CELL_DOT_PX) * ppp)
+            (vec![(Source::Dots(paint), 0, 0, 0, [0.0; 2])], (size / 2.0).max(display::MIN_CELL_DOT_PX) * ppp)
         } else {
-            (self.cell_tiles(&seg).into_iter().map(|(l, x, y, o)| (Source::Fill(column), l, x, y, o)).collect(), 0.0)
+            (self.cell_tiles(&seg).into_iter().map(|(l, x, y, o)| (Source::Fill(paint), l, x, y, o)).collect(), 0.0)
         };
         for (source, level, x, y, corner) in tiles {
             let Some(tile) = self.tiles.get(Key { source, level, x, y }) else { continue };
             let Some(shape) = tile.shape.clone() else { continue };
-            let color = [1.0, 1.0, 1.0, colors.opacity];
             let u = self.uniform(self.px(corner), self.turn([1.0, 0.0]), self.turn([0.0, 1.0]), color, [radius as f32, 0.0, 0.0, 0.0]);
-            self.out.push(Command { shape, uniform: u, lut: colors.lut.clone() });
+            self.out.push(Command { shape, uniform: u, lut: Some(lut.clone()) });
         }
     }
 }
@@ -325,7 +352,7 @@ fn near_first(x0: u32, y0: u32, x1: u32, y1: u32) -> Vec<(u32, u32)> {
     v
 }
 
-/// 生成一帧的绘制命令。自下而上：染色、总表达、细胞着色、细胞边界、基因。
+/// 生成一帧的绘制命令。自下而上：染色、总表达、细胞填充、细胞轮廓、基因。
 pub fn paint(camera: Camera, rect: Rect, ppp: f32, layers: &Layers, show_cells: bool, tiles: &mut Tiles) -> (Vec<Command>, Shown) {
     let ppp = ppp as f64;
     let mut shown = Shown::default();
@@ -349,8 +376,8 @@ pub fn paint(camera: Camera, rect: Rect, ppp: f32, layers: &Layers, show_cells: 
             [rgb as u32 as f32, layers.image_gain, 0.0, 0.0],
         );
     }
-    let bright = image.is_some_and(|(_, i)| i.channels == 3) && layers.image_opacity > 0.4;
     let file = p.tiles.file();
+    let bright = layers.bright(file);
     let g = file.geometry;
     if layers.density {
         let base = file.density_base;
@@ -362,11 +389,24 @@ pub fn paint(camera: Camera, rect: Rect, ppp: f32, layers: &Layers, show_cells: 
         p.raster(Source::Density, to_um, size, finest..n, DENSITY_TILE, color, [2.0, 1.0, 0.0, 0.0]);
     }
     shown.level = display::expression_level(&g, camera.scale, p.tiles.file().top_level());
-    if let Some(colors) = layers.colors.as_ref().filter(|_| show_cells) {
-        p.fill(colors);
-    }
     if let Some(layer) = layers.cells.filter(|_| show_cells) {
-        p.cells(layer, bright, &mut shown);
+        let color = layers.cell_color(layer, p.tiles.file());
+        let filled = layers.colors.as_ref().map_or(layers.mask, |c| c.visible);
+        match &layers.colors {
+            _ if !filled => {}
+            Some(c) => {
+                if p.tiles.coloring(c.column).is_some() && let Some(lut) = &c.lut {
+                    p.fill(Paint::By(c.column), lut, rgba([255; 3], layers.mask_opacity));
+                }
+            }
+            None => {
+                let white = p.tiles.gpu().white();
+                p.fill(Paint::Solid(layer), &white, rgba(color, layers.mask_opacity));
+            }
+        }
+        if layers.contour || filled {
+            p.cells(layer, layers.contour.then(|| rgba(color, layers.contour_opacity)), &mut shown);
+        }
     }
     for l in layers.genes.iter().filter(|l| l.visible) {
         p.genes(&l.genes, l.color, shown.level, layers.mark_scale);

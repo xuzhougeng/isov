@@ -76,7 +76,7 @@ pub struct Placement {
 #[derive(Clone, Debug)]
 pub struct Layer {
     pub path: PathBuf,
-    /// 省略时取文件名。
+    /// 省略时取文件名。不同软件的分割结果常常同名，需要各起一个名字。
     pub name: Option<String>,
     pub placement: Option<Placement>,
 }
@@ -87,7 +87,7 @@ impl Layer {
     }
 
     fn name(&self) -> String {
-        self.name.clone().unwrap_or_else(|| stem(&self.path))
+        self.name.as_deref().map(str::trim).map_or_else(|| stem(&self.path), str::to_owned)
     }
 }
 
@@ -249,6 +249,8 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
             bail!(Problem::new("invalid_value", format!("{what} = {v}"), tr("必须是正数", "must be a positive number")));
         }
     }
+    check_names(&job.images, &[])?;
+    check_names(&job.cells, &[])?;
     let mut partial = job.output.clone().into_os_string();
     partial.push(".partial");
     let partial = Partial(PathBuf::from(partial));
@@ -280,7 +282,11 @@ pub fn add_layers(path: &Path, images: &[Layer], cells: &[Layer], metadata: &[Me
     for path in images.iter().chain(cells).map(|l| &l.path).chain(metadata.iter().map(|m| &m.path)) {
         check_exists(path)?;
     }
-    let pixel = IsovFile::open(path)?.pixel_transform;
+    let old = IsovFile::open(path)?;
+    check_names(images, &old.images.iter().map(|i| i.name.clone()).collect::<Vec<_>>())?;
+    check_names(cells, &old.segmentations)?;
+    let pixel = old.pixel_transform;
+    drop(old);
     let mut partial = path.to_owned().into_os_string();
     partial.push(".partial");
     let partial = Partial(PathBuf::from(partial));
@@ -303,6 +309,28 @@ fn check_exists(path: &Path) -> Result<()> {
         format!("{}: {}", tr("找不到文件", "file not found"), path.display()),
         tr("检查路径", "check the path"),
     ))
+}
+
+/// 图层名要在开始之前检查：导入可能要几分钟，不能到最后才说重名。
+fn check_names(layers: &[Layer], existing: &[String]) -> Result<()> {
+    for (i, layer) in layers.iter().enumerate() {
+        let name = layer.name();
+        if name.is_empty() || name.contains(['/', '\0']) || name == "." || name == ".." {
+            bail!(Problem::new(
+                "invalid_layer_name",
+                format!("{}: {name:?}", tr("图层名称无效", "invalid layer name")),
+                tr("名称不能为空，也不能含有斜杠", "the name must not be empty or contain a slash"),
+            ));
+        }
+        if existing.contains(&name) || layers[..i].iter().any(|l| l.name() == name) {
+            bail!(Problem::new(
+                "duplicate_layer",
+                format!("{}: {name}", tr("已经有同名图层", "a layer with this name already exists")),
+                tr("换一个名称，例如分割软件的名字", "give it another name, such as the segmentation program; on the command line: --cells Cellpose=mask.tif"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct Partial(PathBuf);
@@ -345,7 +373,7 @@ fn add_to(
         progress.report(tr("读取细胞边界", "Reading cell boundaries"), 0.0)?;
         if name.ends_with(".gef") {
             gef::import_cells(&layer.path, &mut out, progress)
-        } else if name.ends_with(".geojson") || name.ends_with(".json") {
+        } else if [".geojson", ".json"].iter().any(|e| name.strip_suffix(".gz").unwrap_or(&name).ends_with(e)) {
             need(layer).map_err(Into::into).and_then(|t| polygons::import_geojson(&layer.path, t, &mut out, progress))
         } else if table::is_table(&name) {
             // 顶点表约定为微米，除非显式给出像素大小。
@@ -364,6 +392,8 @@ fn add_to(
             ));
         }
         out.write(file, &layer.name()).with_context(context)?;
+        let source = layer.path.file_name().unwrap_or_default().to_string_lossy();
+        isov_core::set_segmentation_source(file, &layer.name(), &source)?;
     }
     if metadata.is_empty() {
         return Ok(());

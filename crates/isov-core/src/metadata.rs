@@ -161,7 +161,13 @@ pub fn write_metadata(file: &H5File, layer: &str, columns: &[(String, Values)]) 
     let group = file.root_group().group(&base)?;
     let n = file.dataset(&format!("{base}/cell_id"))?.shape()?[0] as usize;
     if !group.dataset_names()?.iter().any(|d| d == "center") {
-        write_centers(file, &base, n)?;
+        // 看全片时每个细胞只画一个点，存下来就不必读几千万个顶点。
+        file.new_dataset::<f32>()
+            .shape([n as u64, 2])
+            .chunk(&[(n as u64).clamp(1, 16_384), 2])
+            .shuffle_deflate(4)
+            .create(&format!("{base}/center"))?
+            .write_raw(&centers(file, &base)?)?;
     }
     if !group.group_names()?.iter().any(|g| g == "metadata") {
         group.create_group("metadata")?;
@@ -194,11 +200,11 @@ pub fn write_metadata(file: &H5File, layer: &str, columns: &[(String, Values)]) 
     Ok(())
 }
 
-/// 细胞中心（外接矩形的中心）。看全片时每个细胞只画一个点，不必读几千万个顶点。
-fn write_centers(file: &H5File, base: &str, n: usize) -> Result<()> {
+/// 细胞中心（外接矩形的中心），x 和 y 交替。分批读取顶点，内存不随细胞数增长。
+pub(crate) fn centers(file: &H5File, base: &str) -> Result<Vec<f32>> {
     let ptr = file.dataset(&format!("{base}/vertex_ptr"))?.read_raw::<u64>()?;
     let vertices = file.dataset(&format!("{base}/vertices"))?;
-    ensure!(ptr.len() == n + 1, "segmentation index is inconsistent");
+    let n = ptr.len().checked_sub(1).context("vertex_ptr")?;
     let mut out: Vec<f32> = Vec::with_capacity(n * 2);
     for first in (0..n).step_by(50_000) {
         let last = (first + 50_000).min(n);
@@ -212,13 +218,7 @@ fn write_centers(file: &H5File, base: &str, n: usize) -> Result<()> {
             }
         }
     }
-    file.new_dataset::<f32>()
-        .shape([n as u64, 2])
-        .chunk(&[(n as u64).clamp(1, 16_384), 2])
-        .shuffle_deflate(4)
-        .create(&format!("{base}/center"))?
-        .write_raw(&out)?;
-    Ok(())
+    Ok(out)
 }
 
 /// 图层上有哪些列，按名称排序。

@@ -42,13 +42,14 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 /images/<name>         可选，任意多个
     属性 transform[6], window[2], width, height, n_levels
     level_<k>          u8 或 u16，[h, w] 或 [h, w, 3]，每层缩小一半
-/segmentations/<name>  可选，任意多个
-    属性 n_cells, tile_um, max_radius_um, median_diameter_um
+/segmentations/<name>  可选，任意多个，每种分割结果一组
+    属性 n_cells, tile_um, max_radius_um, median_diameter_um,
+         source（可选）导入时的文件名
     cell_id            字符串 [C]
     tile               u32 [C]      细胞中心所在 tile 的 Morton 编码，升序
     vertex_ptr         u64 [C+1]
     vertices           f32 [V, 2]   微米坐标，首尾不重复
-    center             f32 [C, 2]   有 metadata 时才有。细胞外接矩形的中心，微米
+    center             f32 [C, 2]   可选，有 metadata 时一定有。细胞外接矩形的中心，微米
     metadata/<column>  可选，任意多个。每个细胞一个值，顺序与 cell_id 相同
         属性 kind ("continuous" | "category")
         value          f32 [C]      仅 continuous。NaN = 没有数据
@@ -97,6 +98,16 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 | Stereo-seq（GEM、GEF） | 没有 | 文件只有非零记录，没有 DNB 清单和组织范围 |
 | 转录本坐标（Xenium 等） | 没有 | 单分子成像没有捕获点 |
 
+## 多套细胞边界
+
+同一张切片可以有几套细胞边界，例如平台自带的、Cellpose 的和 StarDist 的。每套是 `/segmentations` 下的一组，
+组名由用户起，通常是软件的名字，不能重复，也不能含有 `/`。读取方用组名让用户切换。
+
+各套之间互相独立：细胞数、`cell_id` 和 metadata 各是各的，不同组里相同的 `cell_id` **不表示**同一个细胞。
+它们共用同一个微米坐标系，所以同一位置可以直接换着看。
+
+颜色、透明度、画轮廓还是填充属于显示方式，不写进文件。
+
 ## 细胞 metadata
 
 metadata 属于某一个细胞边界图层，因为不同的分割得到的是不同的细胞。列名里的 `/` 写成 `_`。
@@ -144,6 +155,16 @@ with h5py.File("sample.isov") as f:
         x_um = (tx * T + pos % T + 0.5) * unit + origin[0]  # 捕获点中心
         y_um = (ty * T + pos // T + 0.5) * unit + origin[1]
         in_tissue = c["state"][:] == 2
+```
+
+## 用 Python 读取细胞边界
+
+```python
+with h5py.File("sample.isov") as f:
+    for name, s in f["segmentations"].items() if "segmentations" in f else []:
+        ids, ptr, v = s["cell_id"].asstr()[:], s["vertex_ptr"][:], s["vertices"][:]
+        outlines = [v[a:b] for a, b in zip(ptr, ptr[1:])]  # 与 ids 一一对应，微米
+        print(name, s.attrs.get("source"), len(ids))
 ```
 
 ## 用 Python 读取细胞 metadata

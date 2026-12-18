@@ -74,6 +74,12 @@ pub fn set_pixel_transform(file: &H5File, transform: Affine) -> Result<()> {
     Ok(())
 }
 
+/// 记录一套细胞边界来自哪个文件。图层名由用户起，不一定看得出来源。
+pub fn set_segmentation_source(file: &H5File, name: &str, source: &str) -> Result<()> {
+    file.root_group().group(&format!("segmentations/{name}"))?.set_attr_string("source", source)?;
+    Ok(())
+}
+
 /// 一个细胞的边界，微米坐标。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Polygon {

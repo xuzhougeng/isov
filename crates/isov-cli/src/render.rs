@@ -9,7 +9,7 @@ use isov_core::markers::{split_genes, split_set};
 use isov_core::{GeneSet, Problem, IsovFile, SpotShape, display};
 use serde_json::{Value, json};
 
-use crate::{Found, cells_in, center, check_box, color_hex, extent, find_gene, find_layer, nodes, numbers, round};
+use crate::{Found, cells_in, center, check_box, extent, find_gene, find_layer, nodes, numbers, round};
 
 const IMAGE_TILE: u32 = 512;
 
@@ -22,6 +22,9 @@ pub struct RenderArgs {
     /// Genes drawn together in one color, as NAME:GENE,GENE,...; repeatable
     #[arg(long, value_name = "NAME:GENES", value_parser = marker_set)]
     markers: Vec<(String, Vec<String>)>,
+    /// Color codes such as '#FF0000', for --genes and then --markers in order; the rest use the palette
+    #[arg(long, value_name = "COLOR,...", value_delimiter = ',', value_parser = color)]
+    colors: Vec<[u8; 3]>,
     /// X0,Y0,X1,Y1 in micrometers; defaults to the whole slide
     #[arg(long, value_parser = numbers::<4>, conflicts_with_all = ["center", "size"], allow_hyphen_values = true)]
     bbox: Option<[f64; 4]>,
@@ -42,6 +45,16 @@ pub struct RenderArgs {
     /// Boundary layer; defaults to the first one, `none` hides it
     #[arg(long)]
     cells: Option<String>,
+    /// Draw the cells as `contour`, `mask` (filled), or `both`
+    #[arg(long, default_value = "contour", value_parser = style)]
+    cells_style: Style,
+    /// Color code of the cells; defaults to white, or black on a color stain
+    #[arg(long, value_name = "COLOR", value_parser = color)]
+    cells_color: Option<[u8; 3]>,
+    #[arg(long, default_value_t = display::CONTOUR_OPACITY)]
+    contour_opacity: f32,
+    #[arg(long, default_value_t = display::MASK_OPACITY)]
+    mask_opacity: f32,
     #[arg(short, long)]
     output: PathBuf,
 }
@@ -50,6 +63,20 @@ fn marker_set(s: &str) -> Result<(String, Vec<String>), String> {
     let (name, genes) = split_set(s).ok_or("expected NAME:GENE,GENE,...")?;
     let genes: Vec<String> = split_genes(genes).map(str::to_owned).collect();
     if genes.is_empty() { Err(format!("marker set {name:?} has no genes")) } else { Ok((name.to_owned(), genes)) }
+}
+
+fn color(s: &str) -> Result<[u8; 3], String> {
+    display::parse_color(s).ok_or("expected a color code such as #FF0000".into())
+}
+
+#[derive(Clone, Copy)]
+struct Style {
+    contour: bool,
+    mask: bool,
+}
+
+fn style(s: &str) -> Result<Style, String> {
+    display::cell_style(s).map(|[contour, mask]| Style { contour, mask }).ok_or("expected contour, mask or both".into())
 }
 
 struct Canvas {
@@ -75,6 +102,28 @@ impl Canvas {
                 let (dx, dy) = (x as f64 + 0.5 - at[0], y as f64 + 0.5 - at[1]);
                 let d = if round { dx.hypot(dy) } else { dx.abs().max(dy.abs()) };
                 self.blend(x, y, c, (radius + 0.5 - d).clamp(0.0, 1.0) as f32 * a);
+            }
+        }
+    }
+
+    /// 填满多边形：像素中心在轮廓内的都算。
+    fn fill(&mut self, pts: &[[f64; 2]], c: [f32; 3], a: f32) {
+        let lo = pts.iter().map(|p| p[1]).fold(f64::MAX, f64::min).max(0.0) as i64;
+        let hi = pts.iter().map(|p| p[1]).fold(f64::MIN, f64::max).min(self.h as f64) as i64;
+        let mut cross = Vec::new();
+        for y in lo..=hi {
+            let at = y as f64 + 0.5;
+            cross.clear();
+            for (i, p) in pts.iter().enumerate() {
+                let q = pts[(i + 1) % pts.len()];
+                if (p[1] > at) != (q[1] > at) {
+                    cross.push(p[0] + (q[0] - p[0]) * (at - p[1]) / (q[1] - p[1]));
+                }
+            }
+            cross.sort_by(f64::total_cmp);
+            for span in cross.as_chunks::<2>().0 {
+                let [x0, x1] = span.map(|x| (x - 0.5).ceil().clamp(0.0, self.w as f64) as i64);
+                (x0..x1).for_each(|x| self.blend(x, y, c, a));
             }
         }
     }
@@ -118,6 +167,10 @@ pub fn run(a: &RenderArgs) -> Result<Value> {
         genes.dedup();
         sets.push((name, genes));
     }
+    if a.colors.len() > sets.len() {
+        let message = format!("{} colors for {} genes and marker sets", a.colors.len(), sets.len());
+        bail!(Problem::new("too_many_colors", message, "give at most one color per gene and marker set"));
+    }
     let image_names: Vec<String> = f.images.iter().map(|i| i.name.clone()).collect();
     // 没有指定且文件里没有时，跳过该图层而不是报错。
     let pick = |names: &[String], wanted: &Option<String>, what: &str| match wanted.as_deref() {
@@ -134,6 +187,33 @@ pub fn run(a: &RenderArgs) -> Result<Value> {
         bright = draw_image(&f, name, b, scale, a.image_opacity, &mut cv)?;
     }
 
+    let cell_color = a.cells_color.unwrap_or_else(|| display::cell_color(bright));
+    let to_px = |p: [f32; 2]| [(p[0] as f64 - b[0]) * scale, (p[1] as f64 - b[1]) * scale];
+    let mut notes = Vec::new();
+    let mut found: Option<Vec<Found>> = None;
+    if let Some(name) = &cells {
+        let size = f.segmentation(name)?.median_diameter_um * scale;
+        if size >= display::MIN_CELL_PX {
+            let list = cells_in(&f, name, b)?;
+            for cell in list.iter().filter(|_| a.cells_style.mask) {
+                let pts: Vec<_> = cell.points.iter().map(|p| to_px(*p)).collect();
+                cv.fill(&pts, rgb(cell_color), a.mask_opacity);
+            }
+            found = Some(list);
+        } else {
+            if a.cells_style.contour {
+                notes.push("cells are too small to outline at this scale; render a smaller region".to_owned());
+            }
+            if a.cells_style.mask {
+                // 与界面一样，看不清形状时每个细胞画一个圆点。
+                let radius = (size / 2.0).max(display::MIN_CELL_DOT_PX);
+                for at in f.cell_centers(name)?.into_iter().map(to_px) {
+                    cv.mark(at, radius, true, rgb(cell_color), a.mask_opacity);
+                }
+            }
+        }
+    }
+
     let level = display::expression_level(&f.geometry, scale, f.top_level());
     let radius = (display::mark_um(&f.geometry, level) * scale / 2.0).max(display::MIN_MARK_PX);
     let is_round = f.geometry.spot_shape != SpotShape::Square || radius <= display::MIN_MARK_PX;
@@ -141,7 +221,8 @@ pub fn run(a: &RenderArgs) -> Result<Value> {
     for (i, (name, genes)) in sets.iter().enumerate() {
         let index = GeneSet(genes.iter().map(|&g| Ok(f.gene_index(g)?.into())).collect::<Result<_>>()?);
         let full = display::full_scale(&index, level);
-        let color = rgb(display::PALETTE[i % display::PALETTE.len()]);
+        let color = a.colors.get(i).copied().unwrap_or(display::PALETTE[i % display::PALETTE.len()]);
+        let code = display::color_code(color).to_lowercase();
         let mut umi = 0u64;
         for node in nodes(&f, level, b) {
             for bin in f.set_bins(&index, level, node.0, node.1)? {
@@ -149,33 +230,20 @@ pub fn run(a: &RenderArgs) -> Result<Value> {
                 if x >= b[0] && x < b[2] && y >= b[1] && y < b[3] {
                     umi += bin.count as u64;
                     let at = [(x - b[0]) * scale, (y - b[1]) * scale];
-                    cv.mark(at, radius, is_round, color, display::intensity(bin.count, full));
+                    cv.mark(at, radius, is_round, rgb(color), display::intensity(bin.count, full));
                 }
             }
         }
         let mut names = genes.iter().map(|&g| f.genes[g as usize].name.as_str());
         legend.push(match name {
-            None => json!({ "gene": names.next(), "color": color_hex(i), "umi_in_view": umi }),
-            Some(n) => json!({ "marker_set": n, "genes": names.collect::<Vec<_>>(), "color": color_hex(i), "umi_in_view": umi }),
+            None => json!({ "gene": names.next(), "color": code, "umi_in_view": umi }),
+            Some(n) => json!({ "marker_set": n, "genes": names.collect::<Vec<_>>(), "color": code, "umi_in_view": umi }),
         });
     }
 
-    let mut n_cells = Value::Null;
-    let mut notes = Vec::new();
-    if let Some(name) = &cells {
-        let s = f.segmentation(name)?;
-        if s.median_diameter_um * scale < display::MIN_CELL_PX {
-            notes.push("cells are too small to outline at this scale; render a smaller region".to_owned());
-        } else {
-            let found = cells_in(&f, name, b)?;
-            let color = if bright { [0.1, 0.1, 0.15] } else { [1.0; 3] };
-            for Found { points: pts, .. } in &found {
-                for i in 0..pts.len() {
-                    let at = |p: [f32; 2]| [(p[0] as f64 - b[0]) * scale, (p[1] as f64 - b[1]) * scale];
-                    cv.line(at(pts[i]), at(pts[(i + 1) % pts.len()]), 0.6, color, 0.85);
-                }
-            }
-            n_cells = found.len().into();
+    for Found { points: pts, .. } in found.iter().flatten().filter(|_| a.cells_style.contour) {
+        for i in 0..pts.len() {
+            cv.line(to_px(pts[i]), to_px(pts[(i + 1) % pts.len()]), 0.6, rgb(cell_color), a.contour_opacity);
         }
     }
 
@@ -201,7 +269,8 @@ pub fn run(a: &RenderArgs) -> Result<Value> {
         "genes": legend,
         "image": image,
         "cells": cells,
-        "cells_in_view": n_cells,
+        "cells_color": cells.is_some().then(|| display::color_code(cell_color).to_lowercase()),
+        "cells_in_view": found.map(|c| c.len()),
         "notes": notes,
     }))
 }

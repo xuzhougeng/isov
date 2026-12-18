@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use isov_core::metadata::{Coloring, Legend, Values};
-use isov_core::{Geometry, Problem, Progress, IsovFile, display};
+use isov_core::{Geometry, Problem, Progress, IsovFile};
 use isov_import::{Job, Layer, Metadata, Placement};
 use serde_json::{Value, json};
 
@@ -44,6 +44,9 @@ TYPICAL SESSION
   isov cells  s.isov --bbox 5160,3060,5240,3140 --vertices
   isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --markers 'Epithelium:EPCAM,KRT8' -o sets.png
   isov add s.isov --metadata obs.csv         cell types, clusters, total UMIs, ... by cell_id
+  isov add s.isov --cells Cellpose=a/mask.tif --cells StarDist=b/mask.tif
+                                             boundaries of several programs, each a named layer
+  isov render s.isov --cells StarDist --cells-style both --cells-color '#FFFF00' -o cells.png
 
 To let a person judge the same place:
   isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80";
@@ -85,12 +88,13 @@ enum Command {
 
 #[derive(Args)]
 struct LayerArgs {
-    /// Stain image (TIFF, PNG, JPEG); repeatable
-    #[arg(long = "image", value_name = "PATH")]
-    images: Vec<PathBuf>,
-    /// Cell boundaries (label or binary mask TIFF, GeoJSON, cellbin.gef, vertex csv/parquet); repeatable
-    #[arg(long = "cells", value_name = "PATH")]
-    cells: Vec<PathBuf>,
+    /// Stain image (TIFF, PNG, JPEG); repeatable. The layer is named after the file unless NAME= is given
+    #[arg(long = "image", value_name = "[NAME=]PATH")]
+    images: Vec<String>,
+    /// Cell boundaries (label or binary mask TIFF/PNG, GeoJSON, cellbin.gef, vertex csv/parquet);
+    /// repeatable, e.g. one per segmentation program. Named after the file unless NAME= is given
+    #[arg(long = "cells", value_name = "[NAME=]PATH")]
+    cells: Vec<String>,
     /// Pixel size of the given images and masks. Omit to use the platform registration
     #[arg(long, value_name = "UM")]
     um_per_px: Option<f64>,
@@ -113,8 +117,18 @@ impl LayerArgs {
 
     fn layers(&self) -> (Vec<Layer>, Vec<Layer>) {
         let placement = self.um_per_px.map(|um_per_px| Placement { um_per_px, offset_um: self.offset_um.unwrap_or_default() });
-        let make = |v: &[PathBuf]| v.iter().map(|p| Layer { placement, ..Layer::new(p.clone()) }).collect();
+        let make = |v: &[String]| v.iter().map(|s| Layer { placement, ..named(s) }).collect();
         (make(&self.images), make(&self.cells))
+    }
+}
+
+/// `名称=路径` 或单独的路径。路径本身可能含有等号，所以先看整段是不是一个文件。
+fn named(s: &str) -> Layer {
+    match s.split_once('=') {
+        Some((name, path)) if !name.contains(['/', '\\']) && !Path::new(s).exists() => {
+            Layer { name: Some(name.to_owned()), ..Layer::new(path.into()) }
+        }
+        _ => Layer::new(s.into()),
     }
 }
 
@@ -341,6 +355,7 @@ fn describe(path: &Path) -> Result<Value> {
             let metadata = f.metadata_names(n)?.iter().map(|c| summary(&f, n, c)).collect::<Result<Vec<_>>>()?;
             Ok(json!({
                 "name": n,
+                "source": f.segmentation_source(n),
                 "cells": s.n_cells(),
                 "median_diameter_um": round(s.median_diameter_um),
                 "metadata": metadata,
@@ -600,7 +615,23 @@ fn cells(a: &CellsArgs) -> Result<()> {
     }))
 }
 
-pub fn color_hex(i: usize) -> String {
-    let [r, g, b] = display::PALETTE[i % display::PALETTE.len()];
-    format!("#{r:02x}{g:02x}{b:02x}")
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer_names() {
+        let dir = std::env::temp_dir().join(format!("isov-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let odd = dir.join("a=b.tif");
+        std::fs::write(&odd, "").unwrap();
+        let odd = odd.to_str().unwrap();
+        let get = |s: &str| (named(s).name, named(s).path);
+        assert_eq!(get("Cellpose 3=out/mask.tif"), (Some("Cellpose 3".into()), "out/mask.tif".into()));
+        assert_eq!(get("out/mask.tif"), (None, "out/mask.tif".into()));
+        assert_eq!(get(odd), (None, odd.into()));
+        assert_eq!(get("run/k=3/mask.tif"), (None, "run/k=3/mask.tif".into()));
+        assert_eq!(get(&format!("X={odd}")), (Some("X".into()), odd.into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -13,17 +13,23 @@ mod tiles;
 use std::path::PathBuf;
 
 use eframe::egui;
+use isov_core::display;
 
 const HELP: &str = "\
 isov-viewer: check cell segmentation by eye
 
 USAGE
   isov-viewer [FILE] [--genes A,B,...] [--markers NAME:A,B,...] [--color-by COLUMN]
-              [--center X,Y] [--size UM] [--rotate DEGREES]
+              [--colors C1,C2,...] [--cells LAYER] [--cells-style contour|mask|both]
+              [--cells-color COLOR] [--center X,Y] [--size UM] [--rotate DEGREES]
 
   FILE        a .isov file, or raw platform data to import
   --genes     genes to show, one color each
   --markers   genes to show together in one color; repeatable
+  --colors    color codes such as '#FF0000', for --genes and then --markers in order
+  --cells     boundary layer to show (default: the first one)
+  --cells-style   contour (default), mask, or both
+  --cells-color   color code of the boundaries
   --color-by  cell metadata column that colors the cells
   --center    position in micrometers to look at
   --size      height of the view in micrometers (default 100)
@@ -39,6 +45,12 @@ pub struct Start {
     pub center: Option<[f64; 2]>,
     pub size: Option<f64>,
     pub markers: Vec<String>,
+    /// 依次对应 `genes` 和 `markers`。
+    pub colors: Vec<[u8; 3]>,
+    pub cells: Option<String>,
+    /// 是否画轮廓、是否填充。
+    pub cells_style: Option<[bool; 2]>,
+    pub cells_color: Option<[u8; 3]>,
     pub color_by: Option<String>,
     /// 度，顺时针。
     pub rotate: f64,
@@ -50,6 +62,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Start, String> {
     while let Some(a) = args.next() {
         let mut value = || args.next().ok_or(format!("{a} needs a value"));
         let number = |s: &str| s.trim().parse::<f64>().map_err(|e| format!("{s:?}: {e}"));
+        let color = |s: &str| display::parse_color(s).ok_or(format!("{s:?} is not a color code such as #FF0000"));
         match a.as_str() {
             "--genes" => start.genes = value()?.split(',').map(|g| g.trim().to_owned()).collect(),
             "--center" => {
@@ -62,12 +75,21 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Start, String> {
                 isov_core::markers::split_set(&v).ok_or("--markers needs NAME:GENE,GENE,...")?;
                 start.markers.push(v);
             }
+            "--colors" => start.colors = value()?.split(',').map(color).collect::<Result<_, _>>()?,
+            "--cells" => start.cells = Some(value()?),
+            "--cells-style" => {
+                start.cells_style = Some(display::cell_style(&value()?).ok_or("--cells-style is contour, mask or both")?);
+            }
+            "--cells-color" => start.cells_color = Some(color(&value()?)?),
             "--color-by" => start.color_by = Some(value()?),
             "--rotate" => start.rotate = number(&value()?).ok().filter(|d| d.is_finite()).ok_or("--rotate needs degrees")?,
             "--size" => start.size = Some(number(&value()?)?).filter(|s| *s > 0.0),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => start.file = Some(a.into()),
         }
+    }
+    if start.colors.len() > start.genes.len() + start.markers.len() {
+        return Err("--colors has more colors than there are --genes and --markers".into());
     }
     Ok(start)
 }
@@ -109,6 +131,9 @@ mod tests {
         let s = p("a.isov --markers T:CD3D,TRAC --markers B:MS4A1 --rotate -30 --color-by leiden").unwrap();
         assert_eq!((s.markers.len(), s.rotate, s.color_by.as_deref()), (2, -30.0, Some("leiden")));
         assert!(p("--markers CD3D").is_err() && p("--rotate x").is_err());
+        let s = p("a.isov --colors #ff0000,0f0 --genes A,B --cells-style mask --cells-color #FFFF00 --cells x").unwrap();
+        assert_eq!((s.colors.as_slice(), s.cells_style), (&[[255, 0, 0], [0, 255, 0]][..], Some([false, true])));
+        assert!(p("--genes A --colors #f00,#0f0").is_err() && p("--genes A --colors red").is_err() && p("--cells-style x").is_err());
         assert!(p("--center 10").is_err() && p("--nope").is_err());
     }
 }

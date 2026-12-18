@@ -15,7 +15,7 @@ pub mod read;
 use std::sync::Arc;
 
 pub use build::Builder;
-pub use layers::{Polygon, SegmentationWriter, create_image, set_image_window, set_pixel_transform};
+pub use layers::{Polygon, SegmentationWriter, create_image, set_image_window, set_pixel_transform, set_segmentation_source};
 pub use read::{Bin, CaptureLayer, Gene, GeneIndex, GeneSet, ImageInfo, IsovFile, Segmentation};
 
 pub const VERSION: &str = "1.0";

@@ -75,7 +75,7 @@ The packages are not code-signed yet, so you have to allow the app once:
 The interface is in English or Chinese. It follows your system language, and you can switch it at the top of the window.
 
 > [!NOTE]
-> Marker sets, coloring by cell metadata and rotation were added after v0.1.0. They are not in the current packages yet; [build from source](#build-from-source) to use them.
+> Marker sets, coloring by cell metadata, rotation, switching between several segmentations and custom colors were added after v0.1.0. They are not in the current packages yet; [build from source](#build-from-source) to use them.
 
 <details>
 <summary><b>No data at hand? Generate a simulated sample</b></summary>
@@ -102,7 +102,7 @@ Then drop `demo-data/stereo.gem.gz` into the window, and choose `ssdna.tif` as t
 | Layer | Formats |
 |---|---|
 | Stain image | TIFF (first page), PNG, JPEG. TIFF with JPEG 2000 compression is not supported; save it with another compression first |
-| Cell boundaries | Label or binary mask, GeoJSON, cellbin GEF, vertex table. Label TIFFs exported from Cellpose, StarDist and similar tools work directly |
+| Cell boundaries | Label or binary mask, GeoJSON, cellbin GEF, vertex table; a file can hold several sets. Label TIFFs or PNGs exported from Cellpose, StarDist and similar tools work directly |
 | Cell metadata | csv, tsv (optionally gzipped) or parquet, one row per cell. `adata.obs.to_csv("obs.csv")` from scanpy works directly |
 
 ## What you can do
@@ -113,6 +113,14 @@ Then drop `demo-data/stereo.gem.gz` into the window, and choose `ssdna.tif` as t
 that class. Continuous values are scaled between the 2nd and 98th percentiles. Whether an integer column holds cluster
 numbers or counts is detected automatically, and you can switch it if the guess is wrong. Cells are matched by a
 `cell_id` column, or else by `barcode` or an unnamed index column.
+
+**Switch between segmentations.** Boundaries from the platform, Cellpose and StarDist can live in one file. Name each
+one when you import it, then tick a name on the left to switch while staying at the same place. Each has its own color and
+can be drawn as a contour, a filled mask, or both, each with its own opacity. Touching cells merge in a plain mask;
+turn on the contour as well to see where they meet.
+
+**Choose colors.** Click the dot next to a gene or a set of boundaries, then pick from the palette or type a color code
+such as `#FF8800`. Click a gene's name to show or hide it. Colors and drawing style last until you close the file and are not saved in it.
 
 **Marker sets.** When single genes are too sparse, combine several markers into one color; UMIs at the same position
 are added up. Click "New marker set…", or type `Microglia: Csf1r, Cx3cr1, Tmem119` into the gene box. Marker sets last
@@ -147,6 +155,10 @@ isov import raw_data/ -o s.isov --image dapi.tif --cells mask.tif --metadata obs
 
 # Draw any place as a PNG
 isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200,3100 --size 80 -o roi.png
+
+# Add the results of several programs under their own names, then draw one of them in a chosen color and style
+isov add s.isov --cells Cellpose=run1/mask.tif --cells StarDist=run2/mask.tif
+isov render s.isov --genes CD3D --colors '#FF8800' --cells StarDist --cells-style both --cells-color '#FFFF00' -o stardist.png
 ```
 
 Let an agent find suspicious places, then hand the same place to a person:
@@ -156,7 +168,7 @@ isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
 ```
 
 There are also `query` (expression records), `cells` (outlines and metadata), `genes` (find gene names) and `add` (add layers).
-The viewer also takes `--markers`, `--color-by COLUMN` and `--rotate DEGREES`. `isov render` does not draw metadata colors or rotate yet.
+The viewer takes the same `--markers`, `--colors`, `--cells`, `--cells-style` and `--cells-color`, plus `--color-by COLUMN` and `--rotate DEGREES`. `isov render` does not draw metadata colors or rotate yet.
 
 The Windows zip includes `isov.exe`. The macOS disk image does not include `isov`; build it from source.
 

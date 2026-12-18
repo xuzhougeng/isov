@@ -219,14 +219,32 @@ impl App {
         if let Some(path) = &start.file {
             app.open(path, &cc.egui_ctx);
             if let Some(s) = &mut app.session {
-                s.add_genes(&start.genes.join(","));
-                let mut unknown = std::mem::take(&mut s.unknown);
-                for m in &start.markers {
-                    s.add_genes(m);
+                let mut unknown = Vec::new();
+                for (i, text) in start.genes.iter().chain(&start.markers).enumerate() {
+                    let layer = s.add_genes(text);
+                    if let (Some(l), Some(c)) = (layer, start.colors.get(i)) {
+                        s.layers.genes[l].color = *c;
+                    }
                     unknown.append(&mut s.unknown);
                 }
                 s.unknown = unknown;
                 s.angle = wrap_degrees(start.rotate);
+                if let Some(name) = &start.cells {
+                    let names = &s.tiles.file().segmentations;
+                    match names.iter().position(|n| n == name) {
+                        Some(i) => s.layers.cells = Some(i as u32),
+                        None => {
+                            let title = tr("没有这套细胞边界", "No such cell boundaries");
+                            app.message = Some((format!("{title}: {name}"), names.join(", ")));
+                        }
+                    }
+                }
+                if let Some([contour, mask]) = start.cells_style {
+                    (s.layers.contour, s.layers.mask) = (contour, mask);
+                }
+                if start.cells_color.is_some() {
+                    s.layers.cell_colors.fill(start.cells_color);
+                }
                 if let Some(name) = &start.color_by {
                     let layer = s.layers.cells.unwrap_or(0);
                     let columns = if s.layers.cells.is_some() { s.tiles.columns(layer) } else { &[] };
@@ -281,12 +299,27 @@ impl App {
                         new.next_color = old.next_color;
                         new.layers.genes = old.layers.genes;
                         new.angle = old.angle;
-                        // 只加了染色图或 metadata 时，仍然看原来那个边界。
-                        let names = (&old.tiles.file().segmentations, &new.tiles.file().segmentations);
-                        if names.0.len() == names.1.len() {
-                            let name = old.layers.cells.map(|i| &names.0[i as usize]);
-                            new.layers.cells = name.and_then(|n| names.1.iter().position(|m| m == n)).map(|i| i as u32);
+                        (new.layers.contour, new.layers.contour_opacity) = (old.layers.contour, old.layers.contour_opacity);
+                        (new.layers.mask, new.layers.mask_opacity) = (old.layers.mask, old.layers.mask_opacity);
+                        let before = &old.tiles.file().segmentations;
+                        let mut added = None;
+                        for (i, name) in new.tiles.file().segmentations.iter().enumerate() {
+                            match before.iter().position(|n| n == name) {
+                                Some(o) => {
+                                    new.layers.cell_colors[i] = old.layers.cell_colors[o];
+                                    if old.layers.cells == Some(o as u32) {
+                                        new.layers.cells = Some(i as u32);
+                                    }
+                                }
+                                None => added = added.or(Some(i as u32)),
+                            }
                         }
+                        // 刚添加的边界直接显示；只加了染色图或 metadata 时，仍然看原来那个。
+                        new.layers.cells = match (added, old.layers.cells) {
+                            (None, None) => None,
+                            (None, _) => new.layers.cells,
+                            _ => added,
+                        };
                     }
                     if !notes.is_empty() {
                         self.message = Some((tr("导入完成", "Import finished").into(), notes.join("\n")));
@@ -406,7 +439,7 @@ impl eframe::App for App {
         if add && let Some(s) = &self.session {
             let file = s.tiles.file();
             let layer = s.layers.cells.map(|i| file.segmentations[i as usize].clone());
-            self.dialog = Some(Dialog::add(file.path().to_owned(), layer));
+            self.dialog = Some(Dialog::add(file.path().to_owned(), layer, file.segmentations.clone()));
         }
         self.dialogs(&ctx);
         self.take_screenshot(&ctx);
@@ -442,16 +475,71 @@ fn short_number(v: f32) -> String {
     }
 }
 
-/// 图层前面的彩色圆点，空心表示隐藏。返回是否点了它。
-fn color_dot(ui: &mut egui::Ui, [r, g, b]: [u8; 3], on: bool, label: &str) -> bool {
+/// 彩色圆点，空心表示隐藏。
+fn color_dot(ui: &mut egui::Ui, [r, g, b]: [u8; 3], on: bool) -> egui::Response {
     let (rect, dot) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
     if on {
         ui.painter().circle(rect.center(), 6.5, Color32::from_rgb(r, g, b), Stroke::new(1.0, Color32::from_black_alpha(90)));
     } else {
         ui.painter().circle_stroke(rect.center(), 6.0, Stroke::new(1.5, Color32::GRAY));
     }
-    dot.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
-    dot.clicked()
+    dot
+}
+
+/// 点圆点选颜色：从调色板挑、输入颜色代码，或自由调色。返回新选的颜色。
+/// `auto` 时多一个“自动”按钮，选它返回 `Some(None)`。
+fn color_button(ui: &mut egui::Ui, color: [u8; 3], on: bool, label: &str, auto: bool) -> Option<Option<[u8; 3]>> {
+    let dot = color_dot(ui, color, on).on_hover_text(tr("选择颜色", "Choose a color"));
+    dot.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ColorButton, true, format!("{}: {label}", tr("颜色", "Color"))));
+    let mut picked = None;
+    let popup = egui::Popup::from_toggle_button_response(&dot).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    popup.show(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+        for row in [display::PALETTE, display::PURE] {
+            ui.horizontal(|ui| {
+                for c in row {
+                    let (rect, r) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                    let edge = if c == color { Stroke::new(2.5, ACCENT) } else { Stroke::new(1.0, Color32::from_black_alpha(90)) };
+                    ui.painter().rect(rect, 4.0, Color32::from_rgb(c[0], c[1], c[2]), edge, egui::StrokeKind::Inside);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ColorButton, true, display::color_code(c)));
+                    if r.on_hover_text(display::color_code(c)).clicked() {
+                        picked = Some(Some(c));
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label(tr("颜色代码", "Color code"));
+            // 正在输入时保留原文，否则跟着当前颜色走。
+            let id = ui.id().with("code");
+            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| display::color_code(color));
+            let typed = display::parse_color(&text);
+            let edit = egui::TextEdit::singleline(&mut text).desired_width(80.0).char_limit(7);
+            let edit = ui.add(edit.text_color_opt(typed.is_none().then(|| ui.visuals().error_fg_color)));
+            // 三位的简写可能只是还没输完，离开输入框时才算数。
+            if edit.lost_focus() || edit.changed() && text.trim_start_matches('#').len() == 6 {
+                picked = display::parse_color(&text).map(Some).or(picked);
+            }
+            // 先取出来：在 data_mut 里再访问 egui 的状态会死锁。
+            let typing = edit.has_focus();
+            ui.data_mut(|d| {
+                if typing {
+                    d.insert_temp(id, text);
+                } else {
+                    d.remove_temp::<String>(id);
+                }
+            });
+            if auto && ui.button(tr("自动", "Auto")).on_hover_text(tr("深色背景上用白色，浅色背景上用黑色", "White on dark, black on light backgrounds")).clicked() {
+                picked = Some(None);
+            }
+        });
+        let mut free = Color32::from_rgb(color[0], color[1], color[2]);
+        ui.spacing_mut().slider_width = 202.0;
+        if egui::color_picker::color_picker_color32(ui, &mut free, egui::color_picker::Alpha::Opaque) {
+            picked = Some(Some([free.r(), free.g(), free.b()]));
+        }
+    });
+    picked
 }
 
 /// 成像平台数的是转录本，测序平台数的是 UMI。
@@ -472,6 +560,11 @@ impl Session {
             image_opacity: 0.8,
             image_gain: 1.0,
             cells: (!file.segmentations.is_empty()).then_some(0),
+            cell_colors: vec![None; file.segmentations.len()],
+            contour: true,
+            contour_opacity: display::CONTOUR_OPACITY,
+            mask: false,
+            mask_opacity: display::MASK_OPACITY,
             colors: None,
         };
         Ok(Self {
@@ -489,17 +582,13 @@ impl Session {
     }
 
     /// 接受用逗号、空格或换行分隔的多个基因名；`名称: 基因, 基因` 是一个标记组。
-    fn add_genes(&mut self, text: &str) {
+    /// 返回最后一个图层的位置。
+    fn add_genes(&mut self, text: &str) -> Option<usize> {
         if let Some((name, genes)) = split_set(text) {
             let genes = self.find_genes(genes);
-            if !genes.is_empty() {
-                self.add_layer(Some(name.to_owned()), genes);
-            }
-            return;
+            return (!genes.is_empty()).then(|| self.add_layer(Some(name.to_owned()), genes));
         }
-        for g in self.find_genes(text) {
-            self.add_layer(None, vec![g]);
-        }
+        self.find_genes(text).into_iter().map(|g| self.add_layer(None, vec![g])).last()
     }
 
     /// 找不到的名字记在 `unknown` 里。
@@ -516,22 +605,23 @@ impl Session {
         found
     }
 
-    fn add_layer(&mut self, name: Option<String>, genes: Vec<u32>) {
-        if let Some(l) = self.layers.genes.iter_mut().find(|l| l.name == name && (name.is_some() || l.genes == genes)) {
+    /// 返回图层的位置。已有的图层保留原来的颜色。
+    fn add_layer(&mut self, name: Option<String>, genes: Vec<u32>) -> usize {
+        if let Some(i) = self.layers.genes.iter().position(|l| l.name == name && (name.is_some() || l.genes == genes)) {
+            let l = &mut self.layers.genes[i];
             (l.genes, l.visible) = (genes, true);
-            return;
+            return i;
         }
         // 优先用没人用的颜色，这样删掉再加不会撞色。
-        let n = display::PALETTE.len();
-        let free = (0..n).find(|c| self.layers.genes.iter().all(|l| l.color != *c));
-        let color = free.unwrap_or(self.next_color % n);
+        let free = display::PALETTE.into_iter().find(|c| self.layers.genes.iter().all(|l| l.color != *c));
+        let color = free.unwrap_or(display::PALETTE[self.next_color % display::PALETTE.len()]);
         self.next_color += 1;
         self.layers.genes.push(GeneLayer { name, genes, color, visible: true });
+        self.layers.genes.len() - 1
     }
 
     fn color_by(&mut self, column: Option<Column>) {
-        let opacity = self.layers.colors.as_ref().map_or(0.6, |c| c.opacity);
-        self.layers.colors = column.map(|column| CellColors { column, opacity, hidden: Default::default(), lut: None });
+        self.layers.colors = column.map(|column| CellColors { column, visible: true, hidden: Default::default(), lut: None });
     }
 
     /// 返回是否点了“添加图层”。
@@ -599,13 +689,42 @@ impl Session {
         ui.label(RichText::new(tr("细胞边界", "Cell boundaries")).strong());
         for (i, name) in file.segmentations.iter().enumerate() {
             let mut on = self.layers.cells == Some(i as u32);
-            if ui.checkbox(&mut on, name).changed() {
-                self.layers.cells = on.then_some(i as u32);
-                // metadata 属于某一个边界图层。
-                self.layers.colors = None;
-            }
+            let color = self.layers.cell_color(i as u32, file);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(c) = color_button(ui, color, true, name, true) {
+                        self.layers.cell_colors[i] = c;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                        let mut row = ui.checkbox(&mut on, name);
+                        if let Some(source) = &self.tiles.sources()[i] {
+                            row = row.on_hover_text(format!("{} {source}", tr("来自", "From")));
+                        }
+                        if row.changed() {
+                            self.layers.cells = on.then_some(i as u32);
+                            // metadata 属于某一个边界图层。
+                            self.layers.colors = None;
+                        }
+                    });
+                });
+            });
         }
         if self.layers.cells.is_some() {
+            let l = &mut self.layers;
+            let mut filled = *l.filled();
+            egui::Grid::new("cell style").num_columns(2).show(ui, |ui| {
+                for (label, on, opacity) in [
+                    (tr("轮廓", "Contour"), &mut l.contour, &mut l.contour_opacity),
+                    (tr("填充（mask）", "Mask"), &mut filled, &mut l.mask_opacity),
+                ] {
+                    ui.checkbox(on, label);
+                    let slider = egui::Slider::new(opacity, 0.05..=1.0).show_value(false);
+                    ui.add_enabled(*on, slider).on_hover_text(tr("不透明度", "Opacity"));
+                    ui.end_row();
+                }
+            });
+            *l.filled() = filled;
             ui.weak(tr("按住空格可临时隐藏边界和着色", "Hold Space to hide boundaries and colors"));
         } else if file.segmentations.is_empty() {
             ui.weak(tr("这个文件还没有细胞边界", "This file has no cell boundaries yet"));
@@ -642,10 +761,6 @@ impl Session {
             self.color_by(picked.map(|i| Column { layer, index: i as u32, flipped: false }));
         }
         let Some(colors) = &mut self.layers.colors else { return };
-        ui.horizontal(|ui| {
-            ui.label(tr("不透明度", "Opacity"));
-            ui.add(egui::Slider::new(&mut colors.opacity, 0.05..=1.0).show_value(false));
-        });
         let Some(data) = self.tiles.coloring(colors.column) else {
             ui.spinner();
             return;
@@ -691,12 +806,13 @@ impl Session {
                 for (i, (name, n)) in labels.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let on = !colors.hidden.contains(&i);
-                        let dot = color_dot(ui, display::category_color(i), on, name);
+                        let dot = color_dot(ui, display::category_color(i), on);
+                        dot.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.weak(thousands(*n as u64));
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 let text = ui.add(egui::Button::new(name).frame(false).truncate());
-                                if text.on_hover_text(tr("点击显示或隐藏", "Click to show or hide")).clicked() || dot {
+                                if text.on_hover_text(tr("点击显示或隐藏", "Click to show or hide")).clicked() || dot.clicked() {
                                     if on { colors.hidden.insert(i) } else { colors.hidden.remove(&i) };
                                     colors.lut = None;
                                 }
@@ -760,7 +876,7 @@ impl Session {
         };
         match e.layer.and_then(|i| self.layers.genes.get_mut(i)) {
             Some(l) => (l.name, l.genes) = (Some(name), genes),
-            None => self.add_layer(Some(name), genes),
+            None => drop(self.add_layer(Some(name), genes)),
         }
         Ok(())
     }
@@ -830,7 +946,9 @@ impl Session {
             let total = l.genes.iter().map(|&g| file.genes[g as usize].total).sum();
             let mut toggle = false;
             ui.horizontal(|ui| {
-                toggle |= color_dot(ui, display::PALETTE[l.color % display::PALETTE.len()], l.visible, &title);
+                if let Some(Some(c)) = color_button(ui, l.color, l.visible, &title, false) {
+                    l.color = c;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new("×").frame(false)).on_hover_text(tr("移除", "Remove")).clicked() {
                         remove = Some(i);
@@ -1135,6 +1253,7 @@ mod tests {
         let dialog = h.state_mut().dialog.as_mut().unwrap();
         dialog.set_cells(cells);
         dialog.set_metadata(dir.join("obs.csv"));
+        // 对话框高度变化后要再过一帧才居中。
         h.step();
         h.step();
         h.get_by_label("Import").click();
@@ -1201,7 +1320,7 @@ mod tests {
         let column = |index| Some(Column { layer: 0, index, flipped: false });
         assert_eq!(session(&mut h).tiles.columns(0), ["total_umis", "type"]);
         session(&mut h).color_by(column(1));
-        session(&mut h).layers.colors.as_mut().unwrap().opacity = 1.0;
+        session(&mut h).layers.mask_opacity = 1.0;
         let color = |i| display::category_color(i).map(i32::from);
         let (a, b) = ([4.0, 9.0], [32.0, 12.0]);
         assert!(close(pixel(&mut h, a), color(0)) && close(pixel(&mut h, b), color(1)));
@@ -1214,11 +1333,138 @@ mod tests {
 
         // 按数值着色，缩小到看不清轮廓时每个细胞是一个圆点。
         session(&mut h).color_by(column(0));
-        session(&mut h).layers.colors.as_mut().unwrap().opacity = 1.0;
+        session(&mut h).layers.mask_opacity = 1.0;
         session(&mut h).camera.as_mut().unwrap().scale = 0.4;
         let ends = [1.0, 0.0].map(|t| display::sequential_color(t).map(i32::from));
         let (a, b) = (pixel(&mut h, [10.0, 15.0]), pixel(&mut h, [32.5, 15.0]));
         assert!(close(a, ends[0]) && close(b, ends[1]), "{a:?} {b:?}");
+        drop(h);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 两种软件的分割结果文件同名：各起名字后一起导入，切换着看，改颜色、改成填充。
+    #[test]
+    fn several_segmentations_and_colors() {
+        let _lang = language::lock_english();
+        let dir = std::env::temp_dir().join(format!("isov-viewer-cells-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let (gem, cells) = data(&dir);
+        // 另一套只有一个细胞，正好是第一套漏掉的 CD3D 那块。
+        let other = dir.join("other/cells.geojson");
+        let ring = "[[39,15],[53,15],[53,45],[39,45],[39,15]]";
+        std::fs::write(&other, format!(r#"[{{"id":1,"geometry":{{"type":"Polygon","coordinates":[{ring}]}}}}]"#)).unwrap();
+        let start = Start { file: Some(gem), genes: vec!["nope".into(), "CD3D".into()], ..Default::default() };
+        let mut h = Harness::builder().with_size(Vec2::new(1200.0, 800.0)).wgpu().build_eframe(|cc| App::new(cc, start).unwrap());
+        h.step();
+        let dialog = h.state_mut().dialog.as_mut().unwrap();
+        dialog.set_cells(cells);
+        dialog.set_cells(other.clone());
+        assert_eq!(dialog.cell_names(), ["cells", "cells 2"]);
+        *dialog.cell_names()[0] = "Same".into();
+        *dialog.cell_names()[1] = " Same ".into();
+        // 对话框高度变化后要再过一帧才居中。
+        h.step();
+        h.step();
+        h.get_by_label("Import").click();
+        settle(&mut h, "refused", |a| a.dialog.as_ref().is_some_and(|d| d.failed()));
+        *h.state_mut().dialog.as_mut().unwrap().cell_names()[1] = "Cellpose 3".into();
+        // 对话框高度变化后要再过一帧才居中。
+        h.step();
+        h.step();
+        h.get_by_label("Import").click();
+        settle(&mut h, "import", |a| a.session.is_some());
+        h.state_mut().message = None;
+
+        fn session<'a>(h: &'a mut Harness<'_, App>) -> &'a mut Session {
+            h.state_mut().session.as_mut().unwrap()
+        }
+        let canvas = Rect::from_min_max(Pos2::new(PANEL, 0.0), Pos2::new(1200.0, 800.0));
+        let pixel = |h: &mut Harness<'_, App>, um: [f64; 2]| {
+            settle(h, "tiles", |a| a.session.as_ref().unwrap().tiles.idle());
+            let image = h.render().unwrap();
+            let p = session(h).camera.unwrap().to_screen(canvas, um) * h.ctx.pixels_per_point();
+            let [r, g, b, _] = image.get_pixel(p.x as u32, p.y as u32).0;
+            [r, g, b]
+        };
+        session(&mut h).layers.density = false;
+        assert_eq!(session(&mut h).tiles.file().segmentations, ["Cellpose 3", "Same"]);
+        assert_eq!(session(&mut h).tiles.sources()[0].as_deref(), Some("cells.geojson"));
+
+        // 默认只有轮廓，细胞内部是背景。
+        let (left, gap) = ([10.0, 9.0], [23.0, 9.0]);
+        assert_eq!((pixel(&mut h, left), pixel(&mut h, gap)), (display::BACKGROUND, display::BACKGROUND));
+        // 换成填充，选纯黄色：填的是这一套的细胞，别处不受影响。
+        h.get_by_label("Contour").click();
+        h.get_by_label("Mask").click();
+        h.step();
+        session(&mut h).layers.mask_opacity = 1.0;
+        h.get_by_label("Color: Cellpose 3").click();
+        h.step();
+        h.step();
+        h.get_by_label("#FFFF00").click();
+        h.step();
+        h.key_press(Key::Escape);
+        h.step();
+        assert_eq!((pixel(&mut h, left), pixel(&mut h, gap)), (display::BACKGROUND, [255, 255, 0]));
+        // 没有轮廓也能指到细胞。
+        let at = session(&mut h).camera.unwrap().to_screen(canvas, gap);
+        h.hover_at(at);
+        h.step();
+        h.step();
+        assert_eq!(session(&mut h).hover.as_ref().unwrap().1, "1");
+        // 换一套：颜色各记各的，显示方式不变。
+        h.get_by_label("Same").click();
+        h.step();
+        assert_eq!((pixel(&mut h, left), pixel(&mut h, gap)), ([255; 3], display::BACKGROUND));
+        // 半透明的填充。
+        session(&mut h).layers.mask_opacity = 0.5;
+        assert!(pixel(&mut h, left).iter().all(|v| (120..140).contains(v)));
+        // 看全片时每个细胞是一个圆点；这个文件没有存细胞中心，由顶点算出。
+        session(&mut h).layers.mask_opacity = 1.0;
+        let fit = session(&mut h).camera.unwrap();
+        session(&mut h).camera.as_mut().unwrap().scale = 0.25;
+        assert_eq!(pixel(&mut h, [10.0, 15.0]), [255; 3]);
+        session(&mut h).camera = Some(fit);
+
+        // 基因的颜色用代码指定，并且覆盖在填充上面。
+        session(&mut h).add_genes("CD3D, EPCAM");
+        h.step();
+        h.get_by_label("Color: EPCAM").click();
+        h.step();
+        h.step();
+        let code = || egui::accesskit::Role::TextInput;
+        let edit = h.get_all_by_role(code()).last().unwrap();
+        edit.click();
+        h.step();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.step();
+        h.get_all_by_role(code()).last().unwrap().type_text("#1030");
+        h.step();
+        let epcam = |h: &mut Harness<'_, App>| session(h).layers.genes[1].color;
+        assert_eq!(epcam(&mut h), display::PALETTE[1]);
+        h.get_all_by_role(code()).last().unwrap().type_text("F0");
+        h.step();
+        h.step();
+        assert_eq!(epcam(&mut h), [0x10, 0x30, 0xF0]);
+        h.key_press(Key::Escape);
+        h.step();
+        session(&mut h).layers.mask = false;
+        let [r, g, b] = pixel(&mut h, [10.25, 15.25]);
+        assert!(b > 120 && b > r + 60 && b > g + 60, "{:?}", [r, g, b]);
+
+        // 追加一套后直接看新的，原来的颜色还在。
+        h.get_by_label("Add stain, boundaries, metadata…").click();
+        h.step();
+        h.step();
+        h.state_mut().dialog.as_mut().unwrap().set_cells(other);
+        *h.state_mut().dialog.as_mut().unwrap().cell_names()[0] = "Baysor".into();
+        h.step();
+        h.step();
+        h.get_by_label("Add").click();
+        settle(&mut h, "add", |a| a.dialog.is_none() && a.session.as_ref().unwrap().tiles.file().segmentations.len() == 3);
+        let s = session(&mut h);
+        assert_eq!((s.layers.cells, &s.layers.cell_colors[..]), (Some(0), &[None, Some([255, 255, 0]), None][..]));
+        assert!(!s.layers.contour && s.layers.genes[1].color == [0x10, 0x30, 0xF0]);
         drop(h);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1237,6 +1483,8 @@ mod tests {
             .build_eframe(|cc| App::new(cc, start).unwrap());
         h.step();
         h.state_mut().dialog.as_mut().unwrap().set_cells(cells);
+        // 对话框高度变化后要再过一帧才居中。
+        h.step();
         h.step();
         h.get_by_label("Import").click();
         settle(&mut h, "import", |a| a.session.is_some());

@@ -169,6 +169,19 @@ fn images_and_segmentations_append_later() {
         }
         assert_eq!(seen, cells);
     }
+    // 没有存细胞中心的图层由顶点算出；写入 metadata 时存下的是同一组数。
+    assert_eq!(f.segmentation_source("vendor"), None);
+    let centers = f.cell_centers("vendor").unwrap();
+    let id = s.cell_id(1234).unwrap();
+    assert_eq!((centers.len(), centers[1234]), (5000, [cells[&id][1][0], cells[&id][0][1]]));
+    drop((f, s));
+    let file = H5File::open_rw(&path).unwrap();
+    set_segmentation_source(&file, "vendor", "mask.tif").unwrap();
+    metadata::write_metadata(&file, "vendor", &[("n".into(), metadata::Values::Continuous(vec![1.0; 5000]))]).unwrap();
+    file.close().unwrap();
+    let f = IsovFile::open(&path).unwrap();
+    assert_eq!(f.cell_centers("vendor").unwrap(), centers);
+    assert_eq!(f.segmentation_source("vendor").as_deref(), Some("mask.tif"));
     // 追加图层不影响已有表达。
     assert_eq!(f.genes.len(), 7);
 }

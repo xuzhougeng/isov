@@ -12,12 +12,17 @@ use isov_import::{Detected, Job, Layer, Metadata, Notes, Placement};
 
 const IMAGES: &[&str] = &["tif", "tiff", "png", "jpg", "jpeg"];
 const TABLES: &[&str] = &["csv", "tsv", "txt", "gz", "parquet"];
-const CELLS: &[&str] = &["tif", "tiff", "geojson", "json", "gef", "csv", "parquet", "gz"];
+const CELLS: &[&str] = &["tif", "tiff", "png", "geojson", "json", "gef", "csv", "parquet", "gz"];
 
 enum Target {
     New { input: Option<PathBuf>, found: Option<Result<Detected, Problem>>, output: Option<PathBuf> },
-    /// 文件，以及正在看的边界图层。
-    Add(PathBuf, Option<String>),
+    Add {
+        file: PathBuf,
+        /// 正在看的边界图层。
+        layer: Option<String>,
+        /// 文件里已有的边界图层。
+        names: Vec<String>,
+    },
 }
 
 struct Running {
@@ -31,8 +36,11 @@ pub struct Dialog {
     sample: String,
     pitch_um: f64,
     image: Option<PathBuf>,
-    cells: Option<PathBuf>,
+    /// 每套边界的文件和名称，可以来自不同的分割软件。
+    cells: Vec<(PathBuf, String)>,
     metadata: Option<PathBuf>,
+    /// 同时添加几套边界时，metadata 属于第几套。
+    metadata_of: usize,
     manual: bool,
     um_per_px: f64,
     offset_um: [f64; 2],
@@ -58,8 +66,9 @@ impl Dialog {
             sample: String::new(),
             pitch_um: isov_import::BMK_S3000_PITCH_UM,
             image: None,
-            cells: None,
+            cells: Vec::new(),
             metadata: None,
+            metadata_of: 0,
             manual: false,
             um_per_px: 0.5,
             offset_um: [0.0; 2],
@@ -77,8 +86,19 @@ impl Dialog {
     }
 
     /// 给已打开的文件追加图层。
-    pub fn add(file: PathBuf, layer: Option<String>) -> Self {
-        Self::with(Target::Add(file, layer))
+    pub fn add(file: PathBuf, layer: Option<String>, names: Vec<String>) -> Self {
+        Self::with(Target::Add { file, layer, names })
+    }
+
+    /// 再加一套边界，名称先用文件名，重名时加上编号。
+    fn add_cells(&mut self, path: PathBuf) {
+        let base = isov_import::stem(&path);
+        let taken = |n: &String| {
+            self.cells.iter().any(|c| c.1 == *n) || matches!(&self.target, Target::Add { names, .. } if names.contains(n))
+        };
+        let numbered = (2..).map(|i| format!("{base} {i}"));
+        let name = std::iter::once(base.clone()).chain(numbered).find(|n| !taken(n)).unwrap();
+        self.cells.push((path, name));
     }
 
     fn set_input(&mut self, path: PathBuf) {
@@ -86,19 +106,32 @@ impl Dialog {
         let hit = isov_import::detect(&path).map_err(|e| {
             e.downcast::<Problem>().unwrap_or_else(|e| Problem::new("failed", format!("{e:#}"), String::new()))
         });
+        let mut cells = Vec::new();
         if let Ok(d) = &hit {
             self.sample = d.sample.clone();
-            self.cells = d.cells.first().cloned();
+            cells = d.cells.clone();
             // Visium HD 的矩阵在输出目录深处，结果放在用户选择的位置旁边更好找。
             let dir = path.parent().unwrap_or(Path::new("."));
             *output = Some(dir.join(format!("{}.isov", d.sample)));
         }
         (*input, *found, self.error) = (Some(path), Some(hit), None);
+        self.cells.clear();
+        cells.into_iter().for_each(|p| self.add_cells(p));
     }
 
     #[cfg(test)]
     pub fn set_cells(&mut self, path: PathBuf) {
-        self.cells = Some(path);
+        self.add_cells(path);
+    }
+
+    #[cfg(test)]
+    pub fn failed(&self) -> bool {
+        self.error.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn cell_names(&mut self) -> Vec<&mut String> {
+        self.cells.iter_mut().map(|c| &mut c.1).collect()
     }
 
     #[cfg(test)]
@@ -108,14 +141,13 @@ impl Dialog {
 
     fn start(&mut self, ctx: &egui::Context) {
         let placement = self.manual.then_some(Placement { um_per_px: self.um_per_px, offset_um: self.offset_um });
-        let layer = |p: &Option<PathBuf>| -> Vec<Layer> {
-            p.iter().map(|p| Layer { placement, ..Layer::new(p.clone()) }).collect()
-        };
-        let (images, cells) = (layer(&self.image), layer(&self.cells));
+        let images: Vec<Layer> = self.image.iter().map(|p| Layer { placement, ..Layer::new(p.clone()) }).collect();
+        let cells: Vec<Layer> =
+            self.cells.iter().map(|(p, name)| Layer { path: p.clone(), name: Some(name.clone()), placement }).collect();
         // 同时添加的边界优先，否则对应正在看的那个。
         let current = match &self.target {
-            Target::Add(_, layer) if cells.is_empty() => layer.clone(),
-            _ => None,
+            Target::Add { layer, .. } if cells.is_empty() => layer.clone(),
+            _ => self.cells.get(self.metadata_of).or(self.cells.first()).map(|c| c.1.trim().to_owned()),
         };
         let metadata: Vec<Metadata> = self.metadata.iter().map(|p| Metadata { path: p.clone(), layer: current.clone() }).collect();
         let state = Arc::new(Mutex::new((String::new(), 0.0)));
@@ -138,7 +170,7 @@ impl Dialog {
                 job.overwrite = true;
                 Box::new(move || isov_import::run(&job, &progress))
             }
-            Target::Add(file, _) => {
+            Target::Add { file, .. } => {
                 let file = file.clone();
                 Box::new(move || isov_import::add_layers(&file, &images, &cells, &metadata, &progress))
             }
@@ -161,7 +193,7 @@ impl Dialog {
                 Some(Ok(notes)) => {
                     let file = match &self.target {
                         Target::New { output, .. } => output.clone().unwrap_or_default(),
-                        Target::Add(f, _) => f.clone(),
+                        Target::Add { file, .. } => file.clone(),
                     };
                     return Outcome::Done(file, notes);
                 }
@@ -180,7 +212,7 @@ impl Dialog {
             ui.set_width(520.0);
             ui.heading(match self.target {
                 Target::New { .. } => tr("导入数据", "Import data"),
-                Target::Add(..) => tr("添加染色图、细胞边界或 metadata", "Add a stain image, cell boundaries or metadata"),
+                Target::Add { .. } => tr("添加染色图、细胞边界或 metadata", "Add a stain image, cell boundaries or metadata"),
             });
             ui.add_space(8.0);
             if let Some(r) = &self.running {
@@ -204,11 +236,11 @@ impl Dialog {
             ui.horizontal(|ui| {
                 let ready = match &self.target {
                     Target::New { found, output, .. } => matches!(found, Some(Ok(_))) && output.is_some(),
-                    Target::Add(..) => self.image.is_some() || self.cells.is_some() || self.metadata.is_some(),
+                    Target::Add { .. } => self.image.is_some() || !self.cells.is_empty() || self.metadata.is_some(),
                 };
                 let label = match self.target {
                     Target::New { .. } => tr("开始导入", "Import"),
-                    Target::Add(..) => tr("添加", "Add"),
+                    Target::Add { .. } => tr("添加", "Add"),
                 };
                 if ui.add_enabled(ready, primary(label)).clicked() {
                     self.start(ui.ctx());
@@ -288,12 +320,23 @@ impl Dialog {
             let usable = !matches!(&self.target, Target::New { found, .. } if !matches!(found, Some(Ok(_))));
             if usable {
                 choose(ui, tr("染色图", "Stain image"), IMAGES, &mut self.image);
-                choose(ui, tr("细胞边界", "Cell boundaries"), CELLS, &mut self.cells);
+                self.choose_cells(ui);
                 choose(ui, tr("细胞 metadata", "Cell metadata"), TABLES, &mut self.metadata);
                 if self.metadata.is_some() {
                     ui.label("");
                     ui.weak(tr("每行一个细胞，用 cell_id 列对应细胞边界", "One row per cell; the cell_id column matches the boundaries"));
                     ui.end_row();
+                    if self.cells.len() > 1 {
+                        self.metadata_of = self.metadata_of.min(self.cells.len() - 1);
+                        ui.label(tr("对应的边界", "Describes"));
+                        let name = |i: usize| self.cells[i].1.as_str();
+                        egui::ComboBox::from_id_salt("metadata of").selected_text(name(self.metadata_of)).show_ui(ui, |ui| {
+                            for i in 0..self.cells.len() {
+                                ui.selectable_value(&mut self.metadata_of, i, name(i));
+                            }
+                        });
+                        ui.end_row();
+                    }
                 }
                 ui.label("");
                 ui.checkbox(&mut self.manual, tr("手动指定图像位置", "Set the image position manually"));
@@ -315,6 +358,41 @@ impl Dialog {
         if let Some(p) = picked {
             self.set_input(p);
         }
+    }
+
+    /// 可以选几套边界，各起一个名字，例如分割软件的名称。
+    fn choose_cells(&mut self, ui: &mut egui::Ui) {
+        let label = tr("细胞边界", "Cell boundaries");
+        ui.label(label);
+        ui.vertical(|ui| {
+            let mut remove = None;
+            for (i, (path, name)) in self.cells.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.button("×").on_hover_text(tr("移除", "Remove")).clicked() {
+                        remove = Some(i);
+                    }
+                    let edit = egui::TextEdit::singleline(name).desired_width(150.0);
+                    ui.add(edit).on_hover_text(tr("名称，例如分割软件的名字", "A name, e.g. the segmentation software"));
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.add(egui::Label::new(RichText::new(file).weak()).truncate()).on_hover_text(path.display().to_string());
+                });
+            }
+            if let Some(i) = remove {
+                self.cells.remove(i);
+            }
+            ui.horizontal(|ui| {
+                let text = if self.cells.is_empty() { tr("选择…", "Choose…") } else { tr("再加一套…", "Add another…") };
+                if ui.button(text).clicked()
+                    && let Some(paths) = rfd::FileDialog::new().add_filter(label, CELLS).pick_files()
+                {
+                    paths.into_iter().for_each(|p| self.add_cells(p));
+                }
+                if self.cells.is_empty() {
+                    ui.weak(tr("可选，可以是几种软件的结果", "optional; several programs' results are fine"));
+                }
+            });
+        });
+        ui.end_row();
     }
 }
 
