@@ -119,8 +119,11 @@ one when you import it, then tick a name on the left to switch while staying at 
 can be drawn as a contour, a filled mask, or both, each with its own opacity. Touching cells merge in a plain mask;
 turn on the contour as well to see where they meet.
 
+**Hide a gene for a moment.** Click the eye next to a gene or marker set, or click its name, to take it off the view.
+Click again to bring it back with the same color and genes.
+
 **Choose colors.** Click the dot next to a gene or a set of boundaries, then pick from the palette or type a color code
-such as `#FF8800`. Click a gene's name to show or hide it. Colors and drawing style last until you close the file and are not saved in it.
+such as `#FF8800`. Colors and drawing style last until you close the file and are not saved in it.
 
 **Marker sets.** When single genes are too sparse, combine several markers into one color; UMIs at the same position
 are added up. Click "New marker set…", or type `Microglia: Csf1r, Cx3cr1, Tmem119` into the gene box. Marker sets last

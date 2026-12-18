@@ -486,6 +486,27 @@ fn color_dot(ui: &mut egui::Ui, [r, g, b]: [u8; 3], on: bool) -> egui::Response 
     dot
 }
 
+/// 眼睛按钮，划掉表示隐藏。自己画，不依赖字体里有没有这个符号。返回是否点了。
+fn eye_button(ui: &mut egui::Ui, on: bool, label: &str) -> bool {
+    let (rect, eye) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+    eye.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, format!("{}: {label}", tr("显示", "Show"))));
+    let color = match (eye.hovered() || eye.has_focus(), on) {
+        (true, _) => ui.visuals().strong_text_color(),
+        (_, true) => ui.visuals().text_color(),
+        _ => ui.visuals().weak_text_color(),
+    };
+    let (c, line) = (rect.center(), Stroke::new(1.3, color));
+    let lid = |side: f32| (0..=12).map(|i| i as f32 / 6.0 - 1.0).map(|x| c + Vec2::new(7.0 * x, side * 4.5 * (1.0 - x * x))).collect();
+    for side in [-1.0, 1.0] {
+        ui.painter().line(lid(side), line);
+    }
+    ui.painter().circle_filled(c, 2.2, color);
+    if !on {
+        ui.painter().line_segment([c + Vec2::new(-5.5, 6.0), c + Vec2::new(5.5, -6.0)], line);
+    }
+    eye.on_hover_text(if on { tr("隐藏", "Hide") } else { tr("显示", "Show") }).clicked()
+}
+
 /// 点圆点选颜色：从调色板挑、输入颜色代码，或自由调色。返回新选的颜色。
 /// `auto` 时多一个“自动”按钮，选它返回 `Some(None)`。
 fn color_button(ui: &mut egui::Ui, color: [u8; 3], on: bool, label: &str, auto: bool) -> Option<Option<[u8; 3]>> {
@@ -946,6 +967,7 @@ impl Session {
             let total = l.genes.iter().map(|&g| file.genes[g as usize].total).sum();
             let mut toggle = false;
             ui.horizontal(|ui| {
+                toggle |= eye_button(ui, l.visible, &title);
                 if let Some(Some(c)) = color_button(ui, l.color, l.visible, &title, false) {
                     l.color = c;
                 }
@@ -960,7 +982,9 @@ impl Session {
                         let room = ui.available_width() - width - 2.0 * ui.spacing().item_spacing.x;
                         let name = ui.scope(|ui| {
                             ui.set_max_width(room.max(40.0));
-                            ui.add(egui::Button::new(&title).frame(false).truncate())
+                            let text = RichText::new(&title);
+                            let text = if l.visible { text } else { text.weak() };
+                            ui.add(egui::Button::new(text).frame(false).truncate())
                         });
                         toggle |= name.inner.on_hover_text(tr("点击显示或隐藏", "Click to show or hide")).clicked();
                         ui.weak(amount);
@@ -969,7 +993,7 @@ impl Session {
             });
             if l.name.is_some() {
                 ui.horizontal(|ui| {
-                    ui.add_space(26.0);
+                    ui.add_space(52.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button(tr("修改", "Edit")).clicked() {
                             edit = Some(Editor { layer: Some(i), name: title.clone(), genes: names(), error: None });
@@ -1299,6 +1323,16 @@ mod tests {
             let got = pixel(&mut h, at);
             assert!(got[1] > 120 && got[1] > got[0] + 50 && got[1] > got[2] + 40, "{got:?} {green:?}");
         }
+
+        // 眼睛按钮隐藏标记组但不删除，再点恢复。
+        let shown = pixel(&mut h, cd3d);
+        h.get_by_label("Show: T").click();
+        h.step();
+        assert!(!close(pixel(&mut h, cd3d), shown));
+        assert!(session(&mut h).layers.genes.len() == 1 && !session(&mut h).layers.genes[0].visible);
+        h.get_by_label("Show: T").click();
+        h.step();
+        assert!(close(pixel(&mut h, cd3d), shown));
 
         // 转过 90° 后，原来在右边的点到了下面；颜色和拾取都跟着走。
         h.get_by_label("+90°").click();
