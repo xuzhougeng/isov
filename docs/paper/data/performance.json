@@ -692,5 +692,365 @@
   "peak_footprint_mb": 823.035008,
   "max_rss_mb": 830.980096,
   "isov_mb": 1385.589823
- }
+ },
+ "frames": [
+  {
+   "mode": "vsync",
+   "runs": [
+    [
+     {
+      "phase": "pan_whole",
+      "canvas_px": [
+       1648,
+       946
+      ],
+      "frames": 360,
+      "fps": 60.0,
+      "median_ms": 16.66,
+      "p99_ms": 17.47,
+      "max_ms": 22.11,
+      "dropped": 0,
+      "loading_fraction": 0.0
+     },
+     {
+      "phase": "pan_1um_per_px",
+      "canvas_px": [
+       1648,
+       946
+      ],
+      "frames": 360,
+      "fps": 60.0,
+      "median_ms": 16.67,
+      "p99_ms": 17.19,
+      "max_ms": 17.47,
+      "dropped": 0,
+      "loading_fraction": 0.044
+     },
+     {
+      "phase": "pan_0.1um_per_px",
+      "canvas_px": [
+       1648,
+       946
+      ],
+      "frames": 360,
+      "fps": 60.0,
+      "median_ms": 16.67,
+      "p99_ms": 17.24,
+      "max_ms": 17.29,
+      "dropped": 0,
+      "loading_fraction": 0.039
+     },
+     {
+      "phase": "zoom",
+      "canvas_px": [
+       1648,
+       946
+      ],
+      "frames": 361,
+      "fps": 60.0,
+      "median_ms": 16.66,
+      "p99_ms": 17.17,
+      "max_ms": 17.64,
+      "dropped": 0,
+      "loading_fraction": 0.053
+     }
+    ],
+    [
+     {
+      "phase": "pan_whole",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 360,
+      "fps": 60.0,
+      "median_ms": 16.66,
+      "p99_ms": 17.27,
+      "max_ms": 20.94,
+      "dropped": 0,
+      "loading_fraction": 0.0
+     },
+     {
+      "phase": "pan_1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 360,
+      "fps": 60.0,
+      "median_ms": 16.67,
+      "p99_ms": 17.19,
+      "max_ms": 17.44,
+      "dropped": 0,
+      "loading_fraction": 0.044
+     },
+     {
+      "phase": "pan_0.1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 360,
+      "fps": 60.0,
+      "median_ms": 16.67,
+      "p99_ms": 17.32,
+      "max_ms": 17.73,
+      "dropped": 0,
+      "loading_fraction": 0.039
+     },
+     {
+      "phase": "zoom",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 361,
+      "fps": 60.0,
+      "median_ms": 16.67,
+      "p99_ms": 17.29,
+      "max_ms": 17.51,
+      "dropped": 0,
+      "loading_fraction": 0.055
+     }
+    ],
+    [
+     {
+      "phase": "pan_whole",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 360,
+      "fps": 60.0,
+      "median_ms": 16.68,
+      "p99_ms": 17.25,
+      "max_ms": 20.67,
+      "dropped": 0,
+      "loading_fraction": 0.0
+     },
+     {
+      "phase": "pan_1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 361,
+      "fps": 60.0,
+      "median_ms": 16.66,
+      "p99_ms": 17.25,
+      "max_ms": 17.64,
+      "dropped": 0,
+      "loading_fraction": 0.05
+     },
+     {
+      "phase": "pan_0.1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 361,
+      "fps": 60.0,
+      "median_ms": 16.65,
+      "p99_ms": 17.22,
+      "max_ms": 17.32,
+      "dropped": 0,
+      "loading_fraction": 0.039
+     },
+     {
+      "phase": "zoom",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 360,
+      "fps": 60.0,
+      "median_ms": 16.67,
+      "p99_ms": 17.27,
+      "max_ms": 17.63,
+      "dropped": 0,
+      "loading_fraction": 0.053
+     }
+    ]
+   ]
+  },
+  {
+   "mode": "uncapped",
+   "runs": [
+    [
+     {
+      "phase": "pan_whole",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1454,
+      "fps": 242.2,
+      "median_ms": 3.52,
+      "p99_ms": 16.7,
+      "max_ms": 22.35,
+      "dropped": 0,
+      "loading_fraction": 0.0
+     },
+     {
+      "phase": "pan_1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1614,
+      "fps": 269.0,
+      "median_ms": 2.79,
+      "p99_ms": 11.52,
+      "max_ms": 16.09,
+      "dropped": 0,
+      "loading_fraction": 0.031
+     },
+     {
+      "phase": "pan_0.1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1593,
+      "fps": 265.4,
+      "median_ms": 3.13,
+      "p99_ms": 12.0,
+      "max_ms": 19.7,
+      "dropped": 0,
+      "loading_fraction": 0.012
+     },
+     {
+      "phase": "zoom",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1690,
+      "fps": 281.5,
+      "median_ms": 3.19,
+      "p99_ms": 11.92,
+      "max_ms": 20.95,
+      "dropped": 0,
+      "loading_fraction": 0.039
+     }
+    ],
+    [
+     {
+      "phase": "pan_whole",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1823,
+      "fps": 303.8,
+      "median_ms": 2.69,
+      "p99_ms": 16.67,
+      "max_ms": 24.37,
+      "dropped": 0,
+      "loading_fraction": 0.0
+     },
+     {
+      "phase": "pan_1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1462,
+      "fps": 243.6,
+      "median_ms": 3.3,
+      "p99_ms": 12.01,
+      "max_ms": 18.53,
+      "dropped": 0,
+      "loading_fraction": 0.037
+     },
+     {
+      "phase": "pan_0.1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1607,
+      "fps": 267.8,
+      "median_ms": 3.27,
+      "p99_ms": 11.94,
+      "max_ms": 22.02,
+      "dropped": 0,
+      "loading_fraction": 0.011
+     },
+     {
+      "phase": "zoom",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1563,
+      "fps": 260.3,
+      "median_ms": 3.34,
+      "p99_ms": 12.11,
+      "max_ms": 21.98,
+      "dropped": 0,
+      "loading_fraction": 0.033
+     }
+    ],
+    [
+     {
+      "phase": "pan_whole",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1509,
+      "fps": 251.5,
+      "median_ms": 3.41,
+      "p99_ms": 15.36,
+      "max_ms": 21.23,
+      "dropped": 0,
+      "loading_fraction": 0.0
+     },
+     {
+      "phase": "pan_1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1669,
+      "fps": 278.1,
+      "median_ms": 2.82,
+      "p99_ms": 11.4,
+      "max_ms": 16.68,
+      "dropped": 0,
+      "loading_fraction": 0.029
+     },
+     {
+      "phase": "pan_0.1um_per_px",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1704,
+      "fps": 284.0,
+      "median_ms": 3.15,
+      "p99_ms": 11.91,
+      "max_ms": 22.66,
+      "dropped": 0,
+      "loading_fraction": 0.011
+     },
+     {
+      "phase": "zoom",
+      "canvas_px": [
+       1648,
+       947
+      ],
+      "frames": 1630,
+      "fps": 271.7,
+      "median_ms": 3.27,
+      "p99_ms": 11.84,
+      "max_ms": 17.06,
+      "dropped": 0,
+      "loading_fraction": 0.045
+     }
+    ]
+   ]
+  }
+ ]
 }

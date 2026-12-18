@@ -33,6 +33,12 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 /density               全部基因的 UMI 总和，金字塔
     属性 base_level, n_levels
     level_<k>          u32 [h, w]   每格覆盖 2^k × 2^k 个格点
+/capture               可选，捕获点清单。只有平台给出清单时才有
+    属性 n_in_tissue, n_outside_tissue, n_tissue_unknown
+    tile               u32 [T]      含有捕获点的 tile 的 Morton 编码，升序
+    n                  u32 [T]      该 tile 的捕获点数
+    pos                u16 或 u32 [P]   tile 内位置，类型和含义与 /records/pos 相同
+    state              u8 [P]       1 = 组织外，2 = 组织内，3 = 平台没有说明
 /images/<name>         可选，任意多个
     属性 transform[6], window[2], width, height, n_levels
     level_<k>          u8 或 u16，[h, w] 或 [h, w, 3]，每层缩小一半
@@ -61,6 +67,30 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 同一基因、同一位置允许出现多条记录，真实计数是它们的和。`count` 因此固定为 uint8：
 计数 300 存成 255 + 45。读取方必须求和，不能覆盖。
 
+## 捕获点
+
+`/records` 只有非零计数，所以一块空白有三种可能，单看表达分不出来：
+
+| 情况 | 在文件里 |
+| --- | --- |
+| 有捕获点，但没有测到这个基因 | `/capture` 里有这个位置，`/records` 里没有 |
+| 没有捕获点 | `/capture` 里没有这个位置 |
+| 有捕获点，但在组织之外 | `/capture` 里 `state = 1` |
+
+`/capture` 按 **tile 的 Morton 编码 → tile 内位置** 排序，每个位置只出现一次。
+第 i 个 tile 的捕获点是 `pos` 和 `state` 中从 `sum(n[:i])` 开始的 `n[i]` 项。
+格点 `(ix, iy)` 是捕获点的左上角，中心在 `origin + (ix + 0.5, iy + 0.5) * unit_um`，大小和形状由 `spot_um`、`spot_shape` 给出。
+
+没有 `/capture` 组表示平台没有给出捕获点清单，此时**无法判断**空白的原因，读取方不能当成“没有捕获点”。
+各平台的情况：
+
+| 平台 | `/capture` | 来源 |
+| --- | --- | --- |
+| Visium HD | 有，区分组织内外 | `tissue_positions.parquet` 的全部方格和 `in_tissue` 列 |
+| 矩阵 + 坐标（百创 S3000 等） | 有 | `barcodes` 里列出且在坐标表中有位置的捕获点。六列的 Visium 布局带组织内外，其余记为 3 |
+| Stereo-seq（GEM、GEF） | 没有 | 文件只有非零记录，没有 DNB 清单和组织范围 |
+| 转录本坐标（Xenium 等） | 没有 | 单分子成像没有捕获点 |
+
 ## 用 Python 读取一个基因
 
 ```python
@@ -83,4 +113,17 @@ with h5py.File("sample.isov") as f:
     tx, ty = morton_decode(np.repeat(f["blocks/tile"][b0:b1], f["blocks/n"][b0:b1]))
     pos = f["records/pos"][r0:r1].astype("u4")
     x, y, umi = tx * T + pos % T, ty * T + pos // T, f["records/count"][r0:r1]
+```
+
+## 用 Python 读取捕获点
+
+```python
+with h5py.File("sample.isov") as f:
+    if "capture" in f:  # 没有这个组时，空白的原因未知
+        T, unit, origin, c = int(f.attrs["tile_size"]), f.attrs["unit_um"], f.attrs["origin_um"], f["capture"]
+        tx, ty = morton_decode(np.repeat(c["tile"][:], c["n"][:]))
+        pos = c["pos"][:].astype("u4")
+        x_um = (tx * T + pos % T + 0.5) * unit + origin[0]  # 捕获点中心
+        y_um = (ty * T + pos // T + 0.5) * unit + origin[1]
+        in_tissue = c["state"][:] == 2
 ```

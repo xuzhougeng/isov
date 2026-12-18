@@ -21,15 +21,23 @@
 染色图：TIFF（第一页）、PNG、JPEG。细胞边界：标签或二值 mask、GeoJSON、cellbin GEF、顶点表。
 **不支持 JPEG2000 压缩的 TIFF**，需要先另存为其他压缩方式。
 
+## 安装
+
+不需要 Python、Conda、命令行或其他软件。从 [Releases](https://github.com/xuzhougeng/isov/releases) 下载：
+
+| 系统 | 文件 | 怎么装 |
+|---|---|---|
+| macOS 12 及以上，Apple 芯片 | `iSOV-<版本>-macos-arm64.dmg` | 打开后把 iSOV 拖进“应用程序” |
+| Windows 10 / 11，64 位 | `iSOV-<版本>-windows-x64.zip` | 解压整个文件夹，双击 `isov-viewer.exe` |
+
+安装包还没有代码签名，第一次打开会被系统拦住：
+
+- macOS：在访达里右键点“打开”；macOS 15 及以后，到“系统设置 → 隐私与安全性”里点“仍要打开”。
+- Windows：点“更多信息”，再点“仍要运行”。
+
+Windows 版是交叉编译的，还没有在真机上验证。Intel 芯片的 Mac 和 Linux 暂时没有安装包，见[从源码构建](#从源码构建)。
+
 ## 使用
-
-需要 Rust 1.92 以上，不需要安装 HDF5 或其他系统库。macOS 打包：
-
-```bash
-./scripts/package-macos.sh
-```
-
-得到 `dist/iSOV.app` 和命令行工具 `dist/isov`。其他系统用 `cargo build --release`。
 
 打开程序，点“导入原始数据”，或直接把文件拖进窗口。导入只需做一次。
 
@@ -40,6 +48,7 @@
 | 回到全片 | `F` |
 | 临时隐藏边界 | 按住空格 |
 | 查看细胞编号 | 指针移到细胞上 |
+| 分清空白是没测到还是没有捕获点 | 指针移到空白处（Visium HD、百创；其他平台没有捕获点清单） |
 
 基因名可以用逗号分隔，一次粘贴多个。左下角会说明当前看到的是原始分辨率，还是合并后的表达。
 
@@ -79,6 +88,7 @@ isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
 
 3.03 亿条记录加上 100 万个细胞和 20000 × 20000 的染色图：导入 21 秒、0.82 GB，
 界面启动后约 0.1 秒显示完整画面，占用约 0.2 GB 内存。
+连续平移和缩放保持 60 帧/秒（屏幕刷新率），三次测量没有掉帧；关掉垂直同步是 240–300 帧/秒。
 
 这些数字来自**模拟数据**，还没有在真实芯片上测过。测量脚本在 `tests/bench`，原始结果在 `docs/paper/data`。
 
@@ -93,5 +103,17 @@ isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
 | `crates/isov-core` | 格式的读写 |
 | `crates/isov-import` | 各平台数据的导入 |
 | `crates/isov-cli`、`crates/isov-viewer` | 命令行和界面 |
+
+## 从源码构建
+
+需要 Rust 1.92 以上，不需要安装 HDF5 或其他系统库。
+
+```bash
+cargo build --release
+```
+
+得到 `target/release/isov-viewer` 和 `target/release/isov`。生成安装包：`scripts/package-macos.sh`（dmg）、
+`scripts/package-windows.sh`（在 macOS 或 Linux 上用 zig 交叉编译出 zip）。两个脚本开头写明了各自需要的工具；
+macOS 的脚本还写了正式签名和公证要设置的环境变量。
 
 测试：`cargo test --release`。`tests/interop` 用独立的 Python 库生成各平台文件，导入后与真值逐条比较。
