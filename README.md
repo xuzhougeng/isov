@@ -94,16 +94,21 @@ Then drop `demo-data/stereo.gem.gz` into the window, and choose `ssdna.tif` as t
 
 | Platform | What to choose | Good to know |
 |---|---|---|
-| **Stereo-seq** | `.gem` / `.gem.gz` / `.gef` | A cellbin GEF can be imported as cell boundaries |
-| **Visium HD** | The Space Ranger output folder | Uses the 2 µm squares; H&E registration is read automatically |
-| **BMK S3000** | The folder with `matrix.mtx` and `barcodes_pos` | Scaled by a spot distance of 3.5 µm, which you can change |
-| **Xenium and others** | The output folder, or a csv / parquet with gene, x, y | Transcripts with QV < 20 are removed |
+| **Stereo-seq** | `.gem`, `.gem.gz`, `.gef` or a folder with `tissue.gef` and `cellbin.gef` | A cellbin GEF supplies cell boundaries |
+| **Visium HD** | The Space Ranger output folder | Uses 2 µm squares. Include `tissue_positions.parquet` for automatic image and boundary registration |
+| **Visium** | A folder with `filtered_feature_bc_matrix` or `raw_feature_bc_matrix` (MTX) and `spatial` | Assumes 100 µm spacing and 55 µm diameter. A single targeted Gene Expression library can also load from `molecule_info.h5` and `spatial/tissue_positions.csv` |
+| **BMK S3000, DBiT, SeekSpace** | MTX, features, barcodes and `barcodes_pos.tsv` or `cell_locations.tsv`, optionally gzipped | BMK defaults to 3.5 µm. Check DBiT folder hints and set the actual spacing for SeekSpace with `--pitch-um` |
+| **Xenium** | Output folder or transcript table | QV < 20 is excluded. Full-resolution image scale comes from `experiment.xenium` when available |
+| **CosMx** | A single `*tx_file.csv` with global pixel coordinates | Uses `ImPixel_nm` in the run configuration. Verify the 0.12028 µm fallback or override it with `--unit-um`. Polygons and metadata use the FOV and cell ID together |
+| **MERFISH** | Region folder with `detected_transcripts.parquet` or CSV | Expression is projected onto XY. GeoParquet boundaries become separate layers per `ZIndex`. Add metadata by `EntityID` |
 
 | Layer | Formats |
 |---|---|
-| Stain image | TIFF (first page), PNG, JPEG. TIFF with JPEG 2000 compression is not supported; save it with another compression first |
+| Stain image | TIFF (first page), PNG, JPEG. JPEG 2000 TIFF (compression 34712) supports 8- and 16-bit grayscale |
 | Cell boundaries | Label or binary mask, GeoJSON, cellbin GEF, vertex table; a file can hold several sets. Label TIFFs or PNGs exported from Cellpose, StarDist and similar tools work directly |
 | Cell metadata | csv, tsv (optionally gzipped) or parquet, one row per cell. `adata.obs.to_csv("obs.csv")` from scanpy works directly |
+
+Run `isov info PATH` for the suggested import command and any scale warnings. For MERFISH, add boundaries and metadata together to label every plane. For an existing file, specify a plane with `--metadata-layer "Cells Z3"` if the boundary set was named `Cells`.
 
 ## What you can do
 
@@ -131,7 +136,7 @@ until you close the file and are not saved in it.
 
 **Rotate the slide** to the orientation you are used to. Only the display changes; coordinates stay those of the file, in micrometers.
 
-**Tell "nothing detected" from "no capture spot".** Point at an empty area to find out (Visium HD and BMK S3000; other platforms provide no list of capture spots).
+**Check an empty area.** For Visium and matrices with spot positions, the pointer shows whether a capture spot exists there.
 
 | Action | How |
 |---|---|

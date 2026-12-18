@@ -2,10 +2,13 @@
 //!
 //! 新增一个平台只需要两步：在 [`detect`] 里认出它，再写一个把记录推给 `Builder` 的函数。
 
+mod cosmx;
 mod gef;
 mod image;
 mod mask;
+mod merfish;
 mod metadata;
+mod molecules;
 mod mtx;
 mod polygons;
 mod table;
@@ -64,6 +67,10 @@ pub struct Detected {
     pub images: Vec<PathBuf>,
     pub cells: Vec<PathBuf>,
     pub sample: String,
+    pub pitch_um: f64,
+    /// 使用全局像素坐标的 CosMx 转录本表。其它转录本默认是微米。
+    pub cosmx_unit_um: Option<f64>,
+    pub warning: Option<String>,
 }
 
 /// 图层的放置方式。省略时使用平台给出的配准。
@@ -104,9 +111,9 @@ pub struct Job {
     pub output: PathBuf,
     pub sample: Option<String>,
     /// 相邻捕获点的中心距，仅用于 [`Platform::SpotMatrix`]。
-    pub pitch_um: f64,
+    pub pitch_um: Option<f64>,
     /// 转录本表里一个坐标单位等于多少微米。
-    pub unit_um: f64,
+    pub unit_um: Option<f64>,
     pub images: Vec<Layer>,
     pub cells: Vec<Layer>,
     pub metadata: Vec<Metadata>,
@@ -122,8 +129,8 @@ impl Job {
             input,
             output,
             sample: None,
-            pitch_um: BMK_S3000_PITCH_UM,
-            unit_um: 1.0,
+            pitch_um: None,
+            unit_um: None,
             images: Vec::new(),
             cells: Vec::new(),
             metadata: Vec::new(),
@@ -174,11 +181,21 @@ pub fn detect(path: &Path) -> Result<Detected> {
         images: Vec::new(),
         cells: Vec::new(),
         sample: stem(path),
+        pitch_um: BMK_S3000_PITCH_UM,
+        cosmx_unit_um: None,
+        warning: None,
     };
     let mut hit = if path.is_dir() {
         if let Some(bin) = visium_hd::find(path) {
             let mut d = found(Platform::VisiumHd, &bin);
-            for root in path.ancestors().take(3).chain(bin.ancestors().take(4)) {
+            if visium_hd::positions(&bin).is_none() {
+                d.warning = Some(tr(
+                    "缺少 tissue_positions.parquet，无法自动配准图像和边界。补齐后重新导入。",
+                    "Missing tissue_positions.parquet. Reimport with this file for automatic image and boundary registration.",
+                ).into());
+                return Ok(Detected { sample: stem(path), ..d });
+            }
+            for root in bin.ancestors().take(3) {
                 for seg in ["segmented_outputs/cell_segmentations.geojson", "segmented_outputs/nucleus_segmentations.geojson"] {
                     let p = root.join(seg);
                     if p.exists() && !d.cells.contains(&p) {
@@ -189,9 +206,16 @@ pub fn detect(path: &Path) -> Result<Detected> {
             Some(d)
         } else if mtx::find(path).is_some() {
             Some(found(Platform::SpotMatrix, path))
-        } else if let Some(t) = exists(path, &["transcripts.parquet", "transcripts.csv.gz", "detected_transcripts.csv"]) {
-            let mut d = found(Platform::Transcripts, &t);
-            d.cells.extend(exists(path, &["cell_boundaries.parquet", "cell_boundaries.csv.gz"]));
+        } else if let Some(h5) = molecules::find(path) {
+            Some(found(Platform::SpotMatrix, &h5))
+        } else if let Some(t) = exists(path, &[
+            "transcripts.parquet", "transcripts.csv.gz", "detected_transcripts.csv", "detected_transcripts.parquet",
+        ]).or_else(|| cosmx::transcripts(path)).or_else(|| merfish::regions(path)) {
+            Some(found(Platform::Transcripts, &t))
+        } else if let Some(gef) = exists(path, &["tissue.gef", "raw.gef"]).filter(|_| path.join("cellbin.gef").is_file()) {
+            let mut d = found(Platform::StereoGef, &gef);
+            d.cells.extend(exists(path, &["cellbin.gef"]));
+            d.cells.extend(exists(path, &["adjusted.cellbin.gef"]));
             Some(d)
         } else {
             None
@@ -203,6 +227,8 @@ pub fn detect(path: &Path) -> Result<Detected> {
                 true => Some(found(Platform::StereoGef, path)),
                 false => None,
             }
+        } else if name == "molecule_info.h5" && path.parent().and_then(molecules::find).is_some() {
+            Some(found(Platform::SpotMatrix, path))
         } else if table::is_table(&name) {
             match table::kind(path)? {
                 table::Kind::Gem => Some(found(Platform::StereoGem, path)),
@@ -219,14 +245,47 @@ pub fn detect(path: &Path) -> Result<Detected> {
         if path.is_dir() {
             d.sample = stem(&path.canonicalize().unwrap_or_else(|_| path.to_owned()));
         }
+        if d.platform == Platform::SpotMatrix {
+            if d.path.is_file() {
+                molecules::validate(&d.path)?;
+                d.pitch_um = 100.0;
+            } else if mtx::find(&d.path).is_some_and(|files| files.visium) {
+                d.pitch_um = 100.0;
+            } else if let Some(um) = dbit_pitch(&d.path) {
+                d.pitch_um = um;
+                d.warning = Some(tr("间距来自 DBiT 目录名，请核对中心距。", "DBiT spacing inferred from the folder name. Verify the center distance.").into());
+            } else {
+                d.warning = Some(tr(
+                    "坐标表不含物理单位。默认间距 3.5 μm 适用于百创 S3000，请按实际数据修改。",
+                    "Positions have no units. The default spacing of 3.5 µm is for BMK S3000. Check your platform.",
+                ).into());
+            }
+        }
+        if d.platform == Platform::Transcripts && let Some(dir) = d.path.parent() {
+            let name = lower_name(&d.path);
+            if name.starts_with("transcripts.") || name.starts_with("detected_transcripts.") {
+                d.cells.extend(exists(dir, &["cell_boundaries.parquet", "cell_boundaries.csv.gz"]));
+            }
+            if cosmx::is_tx(&name) {
+                let header = table::header(&d.path)?;
+                if cosmx::global(&header) {
+                    let um = cosmx::scale(dir);
+                    d.cosmx_unit_um = Some(um.unwrap_or(0.12028));
+                    if um.is_none() {
+                        d.warning = Some(tr("请核对 CosMx 像素大小，暂用 0.12028 μm。", "Verify the assumed CosMx pixel size of 0.12028 µm.").into());
+                    }
+                    d.cells.extend(cosmx::polygons(&d.path));
+                }
+            }
+        }
         return Ok(d.clone());
     }
     bail!(Problem::new(
         "unrecognized_input",
         format!("{}: {}", tr("认不出这是哪种表达数据", "not a recognized expression dataset"), path.display()),
         tr(
-            "支持：.gem(.gz)、含 bin1 的 .gef、Visium HD 输出目录、matrix.mtx + barcodes_pos 目录、含 gene/x/y 列的 csv 或 parquet",
-            "supported: .gem(.gz); .gef with bin1; a Visium HD output folder; a folder with matrix.mtx + barcodes_pos; csv or parquet with gene/x/y columns",
+            "支持：.gem(.gz)、含 bin1 的 .gef、Visium 输出目录、matrix.mtx + 坐标表、含 gene/x/y 列的 csv 或 parquet",
+            "supported: .gem(.gz), .gef with bin1, a Visium output folder, matrix.mtx + positions, csv or parquet with gene/x/y columns",
         ),
     ))
 }
@@ -244,7 +303,9 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     for path in job.images.iter().chain(&job.cells).map(|l| &l.path).chain(job.metadata.iter().map(|m| &m.path)) {
         check_exists(path)?;
     }
-    for (what, v) in [("pitch_um", job.pitch_um), ("unit_um", job.unit_um)] {
+    let pitch_um = job.pitch_um.unwrap_or(found.pitch_um);
+    let unit_um = job.unit_um.or(found.cosmx_unit_um).unwrap_or(1.0);
+    for (what, v) in [("pitch_um", pitch_um), ("unit_um", unit_um)] {
         if !(v > 0.0 && v.is_finite()) {
             bail!(Problem::new("invalid_value", format!("{what} = {v}"), tr("必须是正数", "must be a positive number")));
         }
@@ -257,13 +318,30 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     let sample = job.sample.clone().unwrap_or_else(|| found.sample.clone());
 
     let mut notes = Notes::new();
+    let overridden = match found.platform {
+        Platform::SpotMatrix => job.pitch_um.is_some(),
+        Platform::Transcripts => job.unit_um.is_some(),
+        _ => false,
+    };
+    if !overridden {
+        notes.extend(found.warning);
+    }
     let pixel = match found.platform {
         Platform::StereoGem => table::import_gem(&found.path, &partial.0, &sample, progress, &mut notes)?,
         Platform::StereoGef => gef::import(&found.path, &partial.0, &sample, progress)?,
         Platform::VisiumHd => visium_hd::import(&found.path, &partial.0, &sample, progress)?,
-        Platform::SpotMatrix => mtx::import(&found.path, &partial.0, &sample, job.pitch_um, progress, &mut notes)?,
+        Platform::SpotMatrix if found.path.is_file() => {
+            molecules::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut notes)?
+        }
+        Platform::SpotMatrix => mtx::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut notes)?,
         Platform::Transcripts => {
-            table::import_transcripts(&found.path, &partial.0, &sample, job.unit_um, progress, &mut notes)?
+            table::import_transcripts(&found.path, &partial.0, &sample, unit_um, progress, &mut notes)?;
+            let pixel = if found.cosmx_unit_um.is_some() {
+                Some(unit_um)
+            } else {
+                found.path.parent().and_then(xenium_pixel_size)
+            };
+            pixel.map(|v| Affine::scale_offset(v, [0.; 2]))
         }
     };
     let file = H5File::open_rw(&partial.0)?;
@@ -275,6 +353,18 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     std::fs::rename(&partial.0, &job.output)
         .with_context(|| format!("{} {}", tr("无法写入", "cannot write"), job.output.display()))?;
     Ok(notes)
+}
+
+fn dbit_pitch(path: &Path) -> Option<f64> {
+    let name = lower_name(path);
+    let suffix = name.strip_prefix("dbit_")?.rsplit('_').next()?.strip_suffix("um")?;
+    suffix.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn xenium_pixel_size(path: &Path) -> Option<f64> {
+    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(path.join("experiment.xenium")).ok()?).ok()?;
+    let size = meta["pixel_size"].as_f64()?;
+    (size.is_finite() && size > 0.0).then_some(size)
 }
 
 /// 给已有的 iSOV 文件追加图像、细胞边界或细胞 metadata。在副本上操作，成功后替换，原文件不会损坏。
@@ -366,34 +456,42 @@ fn add_to(
         image::import(file, &layer.path, &layer.name(), need(layer)?, progress)
             .with_context(|| layer.path.display().to_string())?;
     }
+    let mut planes = HashMap::new();
     for layer in cells {
         let name = lower_name(&layer.path);
-        let mut out = isov_core::SegmentationWriter::new();
         let context = || layer.path.display().to_string();
+        let placement = layer.placement.map(|p| Affine::scale_offset(p.um_per_px, p.offset_um));
+        if name.ends_with(".parquet")
+            && let Some(parts) = merfish::read(&layer.path, progress)
+                .with_context(context)?
+        {
+            let mut names = Vec::new();
+            for (z, out) in parts {
+                let key = format!("{} Z{z}", layer.name());
+                write_cells(file, layer, &key, out, notes)?;
+                names.push(key);
+            }
+            planes.insert(layer.name(), names);
+            continue;
+        }
+        let mut out = isov_core::SegmentationWriter::new();
+        let mut fov_local = false;
         progress.report(tr("读取细胞边界", "Reading cell boundaries"), 0.0)?;
         if name.ends_with(".gef") {
             gef::import_cells(&layer.path, &mut out, progress)
         } else if [".geojson", ".json"].iter().any(|e| name.strip_suffix(".gz").unwrap_or(&name).ends_with(e)) {
             need(layer).map_err(Into::into).and_then(|t| polygons::import_geojson(&layer.path, t, &mut out, progress))
         } else if table::is_table(&name) {
-            // 顶点表约定为微米，除非显式给出像素大小。
-            let t = layer.placement.map_or(Affine::scale_offset(1.0, [0.0; 2]), |p| Affine::scale_offset(p.um_per_px, p.offset_um));
-            table::import_vertices(&layer.path, t, &mut out, progress)
+            table::import_vertices(&layer.path, placement, pixel, &mut out, progress).map(|local| fov_local = local)
         } else {
             need(layer).map_err(Into::into).and_then(|t| mask::import(&layer.path, t, &mut out, progress))
         }
         .with_context(context)?;
-        if out.skipped() > 0 {
-            notes.push(format!(
-                "{}: {} {}",
-                layer.name(),
-                tr("跳过了无效的细胞轮廓，数量", "invalid cell outlines skipped:"),
-                out.skipped()
-            ));
+        write_cells(file, layer, &layer.name(), out, notes)?;
+        if fov_local {
+            let g = file.root_group().group(&format!("segmentations/{}", layer.name()))?;
+            g.set_attr_numeric("fov_local_ids", &1u8)?;
         }
-        out.write(file, &layer.name()).with_context(context)?;
-        let source = layer.path.file_name().unwrap_or_default().to_string_lossy();
-        isov_core::set_segmentation_source(file, &layer.name(), &source)?;
     }
     if metadata.is_empty() {
         return Ok(());
@@ -405,6 +503,12 @@ fn add_to(
     };
     for m in metadata {
         let layer = m.layer.clone().or_else(|| cells.last().map(Layer::name)).or_else(|| known.first().cloned());
+        if let Some(names) = layer.as_ref().and_then(|l| planes.get(l)) {
+            for name in names {
+                metadata::import(file, &m.path, name, progress, notes).with_context(|| m.path.display().to_string())?;
+            }
+            continue;
+        }
         let Some(layer) = layer.filter(|l| known.contains(l)) else {
             bail!(Problem::new(
                 "layer_not_found",
@@ -417,6 +521,16 @@ fn add_to(
         };
         metadata::import(file, &m.path, &layer, progress, notes).with_context(|| m.path.display().to_string())?;
     }
+    Ok(())
+}
+
+fn write_cells(file: &H5File, layer: &Layer, name: &str, out: isov_core::SegmentationWriter, notes: &mut Notes) -> Result<()> {
+    if out.skipped() > 0 {
+        notes.push(format!("{name}: {} {}", tr("跳过了无效的细胞轮廓，数量", "invalid cell outlines skipped:"), out.skipped()));
+    }
+    out.write(file, name).with_context(|| layer.path.display().to_string())?;
+    let source = layer.path.file_name().unwrap_or_default().to_string_lossy();
+    isov_core::set_segmentation_source(file, name, &source)?;
     Ok(())
 }
 

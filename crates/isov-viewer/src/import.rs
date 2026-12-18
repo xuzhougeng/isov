@@ -35,6 +35,7 @@ pub struct Dialog {
     target: Target,
     sample: String,
     pitch_um: f64,
+    unit_um: f64,
     image: Option<PathBuf>,
     /// 每套边界的文件和名称，可以来自不同的分割软件。
     cells: Vec<(PathBuf, String)>,
@@ -65,6 +66,7 @@ impl Dialog {
             target,
             sample: String::new(),
             pitch_um: isov_import::BMK_S3000_PITCH_UM,
+            unit_um: 1.0,
             image: None,
             cells: Vec::new(),
             metadata: None,
@@ -109,6 +111,8 @@ impl Dialog {
         let mut cells = Vec::new();
         if let Ok(d) = &hit {
             self.sample = d.sample.clone();
+            self.pitch_um = d.pitch_um;
+            self.unit_um = d.cosmx_unit_um.unwrap_or(1.0);
             cells = d.cells.clone();
             // Visium HD 的矩阵在输出目录深处，结果放在用户选择的位置旁边更好找。
             let dir = path.parent().unwrap_or(Path::new("."));
@@ -164,7 +168,9 @@ impl Dialog {
         let work: Box<dyn FnOnce() -> Result<Notes> + Send> = match &self.target {
             Target::New { input: Some(input), output: Some(output), .. } => {
                 let mut job = Job::new(input.clone(), output.clone());
-                (job.images, job.cells, job.metadata, job.pitch_um) = (images, cells, metadata, self.pitch_um);
+                (job.images, job.cells, job.metadata) = (images, cells, metadata);
+                job.pitch_um = Some(self.pitch_um);
+                job.unit_um = Some(self.unit_um);
                 job.sample = Some(self.sample.trim().to_owned()).filter(|s| !s.is_empty());
                 // 保存位置由系统对话框选定，覆盖与否已在那里确认。
                 job.overwrite = true;
@@ -274,13 +280,16 @@ impl Dialog {
                         ui.add(egui::Label::new(p.display().to_string()).truncate());
                     } else {
                         ui.weak(tr(
-                            "文件：.gem、.gef、csv、parquet。文件夹：Visium HD、百创 S3000、Xenium",
-                            "Files: .gem, .gef, csv, parquet. Folders: Visium HD, BMK S3000, Xenium",
+                            "可选择 GEM、GEF、CSV、Parquet 文件或平台输出目录。",
+                            "Choose a GEM, GEF, CSV, Parquet file or a platform output folder.",
                         ));
                     }
                     match found {
                         Some(Ok(d)) => {
                             ui.label(format!("{} {}", tr("识别为", "Recognized as"), d.platform.label().replace('µ', "μ")));
+                            if let Some(note) = &d.warning {
+                                ui.label(note.replace('µ', "μ"));
+                            }
                         }
                         Some(Err(p)) => {
                             ui.label(RichText::new(&p.message).color(ui.visuals().error_fg_color));
@@ -298,8 +307,13 @@ impl Dialog {
                         ui.label(tr("捕获点间距", "Spot spacing"));
                         ui.horizontal(|ui| {
                             ui.add(egui::DragValue::new(&mut self.pitch_um).range(0.05..=200.0).speed(0.05).suffix(" μm"));
-                            ui.weak(tr("相邻点的中心距，S3000 为 3.5", "center to center; 3.5 for S3000"));
+                            ui.weak(tr("相邻点的中心距", "center to center"));
                         });
+                        ui.end_row();
+                    }
+                    if d.platform == isov_import::Platform::Transcripts {
+                        ui.label(tr("坐标单位", "Coordinate unit"));
+                        ui.add(egui::DragValue::new(&mut self.unit_um).range(0.00001..=1000.0).speed(0.0001).max_decimals(6).suffix(" μm"));
                         ui.end_row();
                     }
                     ui.label(tr("保存到", "Save as"));

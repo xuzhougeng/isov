@@ -20,7 +20,7 @@ const X: &[&str] = &["x_location", "global_x", "x_global_px", "x"];
 const Y: &[&str] = &["y_location", "global_y", "y_global_px", "y"];
 const COUNT: &[&str] = &["MIDCount", "MIDCounts", "UMICount", "count", "counts"];
 const QV: &[&str] = &["qv"];
-const CELL: &[&str] = &["cell_id", "cellID", "cell", "label_id"];
+const CELL: &[&str] = &["cell_id", "cellID", "cell", "label_id", "EntityID"];
 const VX: &[&str] = &["vertex_x", "x"];
 const VY: &[&str] = &["vertex_y", "y"];
 
@@ -153,6 +153,14 @@ pub enum Cell<'a> {
 }
 
 impl Cell<'_> {
+    pub fn text(&self) -> Result<Option<std::borrow::Cow<'_, str>>> {
+        Ok(match self {
+            Cell::Text(b) => Some(std::str::from_utf8(b).context(tr("不是 UTF-8 文本", "not UTF-8 text"))?.into()),
+            Cell::Num(v) => Some(v.to_string().into()),
+            Cell::Missing => None,
+        })
+    }
+
     pub fn num(&self) -> Result<f64> {
         Ok(match self {
             Cell::Num(v) => *v,
@@ -226,6 +234,7 @@ fn parquet_rows(
         let batch = batch?;
         enum Col {
             Text(ArrayRef),
+            Binary(ArrayRef),
             Num(ArrayRef),
             None,
         }
@@ -234,8 +243,14 @@ fn parquet_rows(
             .map(|name| -> Result<Col> {
                 let Some(name) = name else { return Ok(Col::None) };
                 let a = batch.column_by_name(name).context("column")?;
-                let is_num = a.data_type().is_numeric() || a.data_type() == &DataType::Boolean;
-                Ok(if is_num {
+                // 64 位细胞编号可能超过 f64 的精确整数范围。
+                let wide_id = matches!(a.data_type(), DataType::Int64 | DataType::UInt64)
+                    && crate::metadata::ID.iter().chain(["fov"].iter()).any(|id| name.eq_ignore_ascii_case(id));
+                let is_num = !wide_id
+                    && (a.data_type().is_numeric() || a.data_type() == &DataType::Boolean);
+                Ok(if matches!(a.data_type(), DataType::Binary | DataType::LargeBinary) && name.eq_ignore_ascii_case("Geometry") {
+                    Col::Binary(arrow_cast::cast(a, &DataType::Binary)?)
+                } else if is_num {
                     Col::Num(arrow_cast::cast(a, &DataType::Float64)?)
                 } else {
                     Col::Text(arrow_cast::cast(a, &DataType::Utf8)?)
@@ -247,6 +262,7 @@ fn parquet_rows(
                 .iter()
                 .map(|c| match c {
                     Col::Text(a) if a.is_valid(i) => Cell::Text(a.as_string::<i32>().value(i).as_bytes()),
+                    Col::Binary(a) if a.is_valid(i) => Cell::Text(a.as_binary::<i32>().value(i)),
                     Col::Num(a) if a.is_valid(i) => Cell::Num(a.as_primitive::<Float64Type>().value(i)),
                     _ => Cell::Missing,
                 })
@@ -398,19 +414,38 @@ pub fn import_transcripts(
     Ok(None)
 }
 
-/// 细胞边界顶点表：同一细胞的顶点连续出现。
-pub fn import_vertices(path: &Path, to_um: Affine, out: &mut SegmentationWriter, progress: &Progress) -> Result<()> {
+/// 同一细胞的顶点连续出现。返回编号是否由 fov 和 cellID 共同组成。
+pub fn import_vertices(
+    path: &Path,
+    placement: Option<Affine>,
+    pixel: Option<Affine>,
+    out: &mut SegmentationWriter,
+    progress: &Progress,
+) -> Result<bool> {
     let h = header(path)?;
-    let cols = [Some(require(&h, CELL)?), Some(require(&h, VX)?), Some(require(&h, VY)?)];
+    let global = crate::cosmx::global(&h);
+    let (vx, vy): (&[&str], &[&str]) = if global { (&["x_global_px"], &["y_global_px"]) } else { (VX, VY) };
+    let to_um = if global {
+        placement.or(pixel).context("CosMx: specify --um-per-px for global pixel coordinates")?
+    } else if matches!(crate::stem(path).as_str(), "cell_boundaries" | "nucleus_boundaries")
+        && find(&h, &["vertex_x"]).is_some() && find(&h, &["vertex_y"]).is_some()
+    {
+        // Xenium 导出的顶点已经是微米，手动设置图像像素大小不应再次缩放。
+        Affine::scale_offset(1.0, [0.; 2])
+    } else {
+        placement.unwrap_or(Affine::scale_offset(1.0, [0.; 2]))
+    };
+    let fov = if global { find(&h, &["fov"]) } else { None };
+    let cols = [Some(require(&h, CELL)?), Some(require(&h, vx)?), Some(require(&h, vy)?), fov];
     let mut cur = Polygon { id: String::new(), points: Vec::new() };
     rows(
         path,
         &cols,
         |c| {
-            let id = match &c[0] {
-                Cell::Text(b) => String::from_utf8_lossy(b).into_owned(),
-                Cell::Num(v) => v.to_string(),
-                Cell::Missing => bail!("{}", tr("缺少细胞编号", "missing cell id")),
+            let id = c[0].text()?.context("missing cell id")?;
+            let id = match fov {
+                Some(_) => format!("{}_{}", c[3].text()?.context("missing fov")?.trim(), id.trim()),
+                None => id.into_owned(),
             };
             if id != cur.id {
                 let done = std::mem::replace(&mut cur, Polygon { id, points: Vec::new() });
@@ -426,5 +461,5 @@ pub fn import_vertices(path: &Path, to_um: Affine, out: &mut SegmentationWriter,
     if !cur.points.is_empty() {
         out.push(cur);
     }
-    Ok(())
+    Ok(fov.is_some())
 }

@@ -446,8 +446,7 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
             let seg = job.cells.as_ref().context("segmentation")?;
             let batch = seg.cells(k.level, k.x, k.y)?;
             // 顶点相对于节点左上角，避免大坐标在 f32 里损失精度。
-            let side = seg.tile_um * (1u64 << k.level) as f64;
-            let o = [(k.x as f64 * side) as f32, (k.y as f64 * side) as f32];
+            let o = seg.tile_corner(k.level, k.x, k.y).map(|v| v as f32);
             let mut lines = Vec::with_capacity(batch.vertices.len());
             for w in batch.start.windows(2) {
                 let pts = &batch.vertices[w[0] as usize..w[1] as usize];
@@ -466,8 +465,7 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
         Source::Fill(paint) => {
             let (seg, slots) = (job.cells.as_ref().context("segmentation")?, slots(paint)?);
             let batch = seg.cells(k.level, k.x, k.y)?;
-            let side = seg.tile_um * (1u64 << k.level) as f64;
-            let o = [(k.x as f64 * side) as f32, (k.y as f64 * side) as f32];
+            let o = seg.tile_corner(k.level, k.x, k.y).map(|v| v as f32);
             let (mut cut, mut triangles, mut out) = (earcut::Earcut::new(), Vec::<u32>::new(), Vec::new());
             for (i, w) in batch.start.windows(2).enumerate() {
                 let slot = slots.map_or(0, |s| s[batch.first_cell as usize + i]);

@@ -1260,7 +1260,8 @@ mod tests {
     #[test]
     fn numbers_and_angles() {
         assert_eq!([190.0, -180.0, 180.0, 450.0].map(wrap_degrees), [-170.0, 180.0, 180.0, 90.0]);
-        assert_eq!([12345.6, 12.0, 3.14159, 0.01234, -0.5].map(short_number), ["12,346", "12", "3.14", "0.0123", "-0.500"]);
+        let values = [12345.6, 12.0, std::f32::consts::PI, 0.01234, -0.5];
+        assert_eq!(values.map(short_number), ["12,346", "12", "3.14", "0.0123", "-0.500"]);
     }
 
     /// 标记组、旋转、按 metadata 着色。
