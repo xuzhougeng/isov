@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/isov-core", "crates/isov-import", "crates/isov-cli", "crates/isov-viewer"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+
+[workspace.dependencies]
+isov-core = { path = "crates/isov-core" }
+isov-import = { path = "crates/isov-import" }
+rust-hdf5 = { version = "0.8.6", features = ["threadsafe", "parallel"] }
+anyhow = "1"
+rayon = "1"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# 测试和调试时依赖仍然优化，否则解压和渲染会慢到没法用
+[profile.dev.package."*"]
+opt-level = 3

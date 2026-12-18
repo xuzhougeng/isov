@@ -1,0 +1,97 @@
+# iSOV：高分辨空间转录组的统一格式与细胞分割检查器
+
+只做一件事：**让人用眼睛检查细胞分割对不对。**
+
+把原始表达、核染色和细胞边界叠在一起看。如果 CD3D、TRAC 的点聚成一团却落在边界之外，
+或者被划进旁边的大细胞，就是分割漏掉了这个 T 细胞。
+
+- 各平台数据统一成一种文件 `.isov`，之后的程序不再区分平台
+- 数据始终留在磁盘上，只读当前视野需要的部分
+- 打开文件、切换基因、从全片放大到单个细胞都不需要等
+
+## 支持的数据
+
+| 平台 | 选择什么 | 需要知道的 |
+|---|---|---|
+| Stereo-seq | `.gem` / `.gem.gz` / `.gef` | 有 cellbin GEF 时可作为边界导入 |
+| Visium HD | Space Ranger 输出文件夹 | 使用 2 µm 方格；H&E 配准自动读取 |
+| 百创 S3000 | `matrix.mtx` + `barcodes_pos` 所在文件夹 | 按相邻点间距 3.5 µm 换算，可修改 |
+| Xenium 等 | 输出文件夹，或含 gene、x、y 的 csv / parquet | QV < 20 的转录本会被去掉 |
+
+染色图：TIFF（第一页）、PNG、JPEG。细胞边界：标签或二值 mask、GeoJSON、cellbin GEF、顶点表。
+**不支持 JPEG2000 压缩的 TIFF**，需要先另存为其他压缩方式。
+
+## 使用
+
+需要 Rust 1.92 以上，不需要安装 HDF5 或其他系统库。macOS 打包：
+
+```bash
+./scripts/package-macos.sh
+```
+
+得到 `dist/iSOV.app` 和命令行工具 `dist/isov`。其他系统用 `cargo build --release`。
+
+打开程序，点“导入原始数据”，或直接把文件拖进窗口。导入只需做一次。
+
+| 操作 | 方式 |
+|---|---|
+| 移动 | 拖动，或触控板双指滑动 |
+| 缩放 | 滚轮、双指捏合、双击、`+` `-` |
+| 回到全片 | `F` |
+| 临时隐藏边界 | 按住空格 |
+| 查看细胞编号 | 指针移到细胞上 |
+
+基因名可以用逗号分隔，一次粘贴多个。左下角会说明当前看到的是原始分辨率，还是合并后的表达。
+
+## 给 agent 用
+
+`isov` 的每个命令在标准输出给出一个 JSON，进度和错误以 JSON 逐行写到标准错误。没有交互提问。
+错误带有 `code` 和说明怎么改的 `hint`。完整约定和示例见 `isov --help`。
+
+```bash
+isov info raw_data/
+```
+
+```bash
+isov import raw_data/ -o s.isov --image dapi.tif --cells mask.tif
+```
+
+```bash
+isov render s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80 -o roi.png
+```
+
+`isov info` 遇到原始数据时，会直接给出可执行的导入命令。需要人来判断时，把同一位置交给界面：
+
+```bash
+isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
+```
+
+## 性能
+
+模拟的 1 cm² Stereo-seq 芯片，20000 × 20000 个点，25000 个基因。Apple M6，24 GB 内存，文件已在系统缓存里。
+
+| | 3.03 亿条记录 | 9.58 亿条记录 |
+|---|---|---|
+| 导入表达：时间 / 峰值内存 | 11 秒 / 0.60 GB | 35 秒 / 0.62 GB |
+| 打开文件 | 3 ms | 3 ms |
+| 读一个普通基因的全片（中位） | 0.3 ms | 0.3 ms |
+| 读最高表达基因的全片（最慢） | 44 ms | 59 ms |
+
+3.03 亿条记录加上 100 万个细胞和 20000 × 20000 的染色图：导入 21 秒、0.82 GB，
+界面启动后约 0.1 秒显示完整画面，占用约 0.2 GB 内存。
+
+这些数字来自**模拟数据**，还没有在真实芯片上测过。测量脚本在 `tests/bench`，原始结果在 `docs/paper/data`。
+
+## 代码与文档
+
+| | |
+|---|---|
+| [docs/FORMAT.md](docs/FORMAT.md) | 格式规范，附 Python 读取示例 |
+| [docs/design/SCOPE.md](docs/design/SCOPE.md) | 功能范围，以及明确不做什么 |
+| [docs/design/conversation.md](docs/design/conversation.md) | 设计讨论原文（当时的工作名称是 SEF） |
+| [docs/paper/manuscript.docx](docs/paper/manuscript.docx) | 文章手稿，由 `manuscript.md` 生成 |
+| `crates/isov-core` | 格式的读写 |
+| `crates/isov-import` | 各平台数据的导入 |
+| `crates/isov-cli`、`crates/isov-viewer` | 命令行和界面 |
+
+测试：`cargo test --release`。`tests/interop` 用独立的 Python 库生成各平台文件，导入后与真值逐条比较。

@@ -1,0 +1,350 @@
+//! 瓦片的后台加载与有上限的缓存。
+//!
+//! 界面每帧提交“当前视野需要哪些瓦片”。新列表直接替换旧列表，
+//! 所以移动或缩放后，已经离开视野的请求自动作废。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex};
+
+use anyhow::{Context, Result};
+use crossbeam_channel::{Receiver, Sender};
+use eframe::egui;
+use isov_core::{GeneIndex, IsovFile, Segmentation, read::CellBatch};
+
+use crate::gpu::{Gpu, Shape};
+
+/// 瓦片缓存上限。
+const CACHE_BYTES: usize = 256 << 20;
+pub const IMAGE_TILE: u32 = 512;
+pub const DENSITY_TILE: u32 = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Source {
+    Gene(u32),
+    Density,
+    Image(u32),
+    Cells(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Key {
+    pub source: Source,
+    pub level: u32,
+    pub x: u32,
+    pub y: u32,
+}
+
+pub struct Tile {
+    /// 没有内容的瓦片也要缓存，避免反复读取。
+    pub shape: Option<Shape>,
+    pub size: [u32; 2],
+    pub cells: Option<CellBatch>,
+    bytes: usize,
+}
+
+struct Entry {
+    tile: Arc<Tile>,
+    used: u64,
+}
+
+enum Loaded {
+    Tile(Key, Result<Tile>),
+    Index(u32, Result<GeneIndex>),
+    Cells(u32, Result<Segmentation>),
+}
+
+#[derive(Default)]
+struct Queue {
+    genes: Vec<u32>,
+    layers: Vec<u32>,
+    /// 按优先级从低到高，从末尾取。
+    tiles: Vec<Job>,
+    busy: HashSet<Key>,
+    closed: bool,
+}
+
+struct Job {
+    key: Key,
+    index: Option<Arc<GeneIndex>>,
+    cells: Option<Arc<Segmentation>>,
+}
+
+struct Shared {
+    file: IsovFile,
+    gpu: Arc<Gpu>,
+    density_full: f32,
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+
+pub struct Tiles {
+    shared: Arc<Shared>,
+    results: Receiver<Loaded>,
+    cache: HashMap<Key, Entry>,
+    bytes: usize,
+    frame: u64,
+    missing: Vec<Key>,
+    indexes: HashMap<u32, Option<Arc<GeneIndex>>>,
+    cells: HashMap<u32, Option<Arc<Segmentation>>>,
+    pub error: Option<String>,
+}
+
+impl Drop for Tiles {
+    fn drop(&mut self) {
+        self.shared.queue.lock().unwrap().closed = true;
+        self.shared.wake.notify_all();
+    }
+}
+
+impl Tiles {
+    pub fn new(file: IsovFile, gpu: Arc<Gpu>, ctx: &egui::Context) -> Result<Self> {
+        let density_full = density_scale(&file)?;
+        let shared = Arc::new(Shared { file, gpu, density_full, queue: Default::default(), wake: Condvar::new() });
+        let (send, results) = crossbeam_channel::unbounded();
+        let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
+        for _ in 0..n {
+            let (shared, send, ctx) = (shared.clone(), send.clone(), ctx.clone());
+            std::thread::spawn(move || work(&shared, &send, &ctx));
+        }
+        Ok(Self {
+            shared,
+            results,
+            cache: HashMap::new(),
+            bytes: 0,
+            frame: 0,
+            missing: Vec::new(),
+            indexes: HashMap::new(),
+            cells: HashMap::new(),
+            error: None,
+        })
+    }
+
+    pub fn file(&self) -> &IsovFile {
+        &self.shared.file
+    }
+
+    /// 收取已完成的结果。每帧开始时调用一次。
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+        self.missing.clear();
+        while let Ok(r) = self.results.try_recv() {
+            let failed = match r {
+                Loaded::Tile(key, r) => {
+                    self.shared.queue.lock().unwrap().busy.remove(&key);
+                    // 失败也放一个空瓦片，否则会无限重试。
+                    let (tile, err) = match r {
+                        Ok(t) => (t, None),
+                        Err(e) => (Tile { shape: None, size: [0; 2], cells: None, bytes: 64 }, Some(e)),
+                    };
+                    self.bytes += tile.bytes;
+                    let entry = Entry { tile: Arc::new(tile), used: self.frame };
+                    if let Some(old) = self.cache.insert(key, entry) {
+                        self.bytes -= old.tile.bytes;
+                    }
+                    err
+                }
+                Loaded::Index(g, r) => match r {
+                    Ok(i) => {
+                        self.indexes.insert(g, Some(Arc::new(i)));
+                        None
+                    }
+                    Err(e) => Some(e),
+                },
+                Loaded::Cells(i, r) => match r {
+                    Ok(s) => {
+                        self.cells.insert(i, Some(Arc::new(s)));
+                        None
+                    }
+                    Err(e) => Some(e),
+                },
+            };
+            if let Some(e) = failed {
+                self.error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// 基因的 tile 索引，第一次调用时开始后台读取。
+    pub fn index(&mut self, gene: u32) -> Option<Arc<GeneIndex>> {
+        if let Some(i) = self.indexes.get(&gene) {
+            return i.clone();
+        }
+        self.indexes.insert(gene, None);
+        self.shared.queue.lock().unwrap().genes.push(gene);
+        self.shared.wake.notify_one();
+        None
+    }
+
+    pub fn segmentation(&mut self, layer: u32) -> Option<Arc<Segmentation>> {
+        if let Some(s) = self.cells.get(&layer) {
+            return s.clone();
+        }
+        self.cells.insert(layer, None);
+        self.shared.queue.lock().unwrap().layers.push(layer);
+        self.shared.wake.notify_one();
+        None
+    }
+
+    /// 取一个瓦片；不在缓存里就排队读取。先请求的优先。
+    pub fn get(&mut self, key: Key) -> Option<Arc<Tile>> {
+        let hit = self.peek(key);
+        if hit.is_none() {
+            self.missing.push(key);
+        }
+        hit
+    }
+
+    /// 只查缓存，不触发读取。
+    pub fn peek(&mut self, key: Key) -> Option<Arc<Tile>> {
+        let e = self.cache.get_mut(&key)?;
+        e.used = self.frame;
+        Some(e.tile.clone())
+    }
+
+    /// 提交本帧缺少的瓦片，并把缓存压到上限以内。
+    pub fn end_frame(&mut self) {
+        let jobs: Vec<Job> = self
+            .missing
+            .iter()
+            .rev()
+            .map(|&key| Job {
+                key,
+                index: match key.source {
+                    Source::Gene(g) => self.indexes.get(&g).cloned().flatten(),
+                    _ => None,
+                },
+                cells: match key.source {
+                    Source::Cells(i) => self.cells.get(&i).cloned().flatten(),
+                    _ => None,
+                },
+            })
+            .collect();
+        self.shared.queue.lock().unwrap().tiles = jobs;
+        self.shared.wake.notify_all();
+
+        if self.bytes > CACHE_BYTES {
+            let mut old: Vec<(u64, Key)> =
+                self.cache.iter().filter(|(_, e)| e.used < self.frame).map(|(k, e)| (e.used, *k)).collect();
+            old.sort_unstable_by_key(|o| o.0);
+            for (_, key) in old {
+                // 多清一些，避免每帧都在上限附近反复清理。
+                if self.bytes < CACHE_BYTES / 4 * 3 {
+                    break;
+                }
+                self.bytes -= self.cache.remove(&key).map_or(0, |e| e.tile.bytes);
+            }
+        }
+    }
+
+    pub fn idle(&self) -> bool {
+        self.missing.is_empty()
+            && self.indexes.values().all(Option::is_some)
+            && self.cells.values().all(Option::is_some)
+    }
+}
+
+/// 总表达图的亮度上限，取最粗一层的 95 分位再折算到每个格点。
+fn density_scale(file: &IsovFile) -> Result<f32> {
+    let top = file.density_levels - 1;
+    let mut v = file.density_tile(top, 0, 0, DENSITY_TILE)?.data;
+    v.retain(|&c| c > 0);
+    if v.is_empty() {
+        return Ok(1.0);
+    }
+    let k = v.len() * 95 / 100;
+    let per_bin = *v.select_nth_unstable(k).1 as f32;
+    Ok(per_bin / 4f32.powi(top as i32))
+}
+
+fn work(shared: &Shared, send: &Sender<Loaded>, ctx: &egui::Context) {
+    loop {
+        let mut q = shared.queue.lock().unwrap();
+        let out = loop {
+            if q.closed {
+                return;
+            }
+            if let Some(g) = q.genes.pop() {
+                drop(q);
+                break Loaded::Index(g, shared.file.gene_index(g));
+            }
+            if let Some(i) = q.layers.pop() {
+                drop(q);
+                break Loaded::Cells(i, shared.file.segmentation(&shared.file.segmentations[i as usize]));
+            }
+            if let Some(job) = q.tiles.pop() {
+                if !q.busy.insert(job.key) {
+                    continue;
+                }
+                drop(q);
+                break Loaded::Tile(job.key, load(shared, &job));
+            }
+            q = shared.wake.wait(q).unwrap();
+        };
+        if send.send(out).is_err() {
+            return;
+        }
+        ctx.request_repaint();
+    }
+}
+
+fn load(shared: &Shared, job: &Job) -> Result<Tile> {
+    let (file, gpu, k) = (&shared.file, &shared.gpu, job.key);
+    Ok(match k.source {
+        Source::Gene(_) => {
+            let bins = file.bins(job.index.as_ref().context("index")?, k.level, k.x, k.y)?;
+            Tile {
+                bytes: 64 + size_of_val(&bins[..]),
+                shape: (!bins.is_empty()).then(|| gpu.upload_bins(&bins)),
+                size: [file.geometry.tile_size; 2],
+                cells: None,
+            }
+        }
+        Source::Density => {
+            let r = file.density_tile(k.level, k.x, k.y, DENSITY_TILE)?;
+            let full = (shared.density_full * 4f32.powi(k.level as i32)).max(2.0);
+            let data: Vec<u8> = r.data.iter().map(|&c| ((c as f32 / full).min(1.0).sqrt() * 255.0) as u8).collect();
+            Tile {
+                bytes: data.len(),
+                shape: Some(gpu.upload_texture(r.width, r.height, 1, &data)),
+                size: [r.width, r.height],
+                cells: None,
+            }
+        }
+        Source::Image(i) => {
+            let info = &file.images[i as usize];
+            let r = file.image_tile(info, k.level, k.x, k.y, IMAGE_TILE)?;
+            let (channels, data) = if info.channels == 3 {
+                (4, r.data.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect())
+            } else {
+                (1, r.data)
+            };
+            Tile {
+                bytes: data.len(),
+                shape: Some(gpu.upload_texture(r.width, r.height, channels, &data)),
+                size: [r.width, r.height],
+                cells: None,
+            }
+        }
+        Source::Cells(_) => {
+            let seg = job.cells.as_ref().context("segmentation")?;
+            let batch = seg.cells(k.level, k.x, k.y)?;
+            // 顶点相对于节点左上角，避免大坐标在 f32 里损失精度。
+            let side = seg.tile_um * (1u64 << k.level) as f64;
+            let o = [(k.x as f64 * side) as f32, (k.y as f64 * side) as f32];
+            let mut lines = Vec::with_capacity(batch.vertices.len());
+            for w in batch.start.windows(2) {
+                let pts = &batch.vertices[w[0] as usize..w[1] as usize];
+                for (i, a) in pts.iter().enumerate() {
+                    let b = pts[(i + 1) % pts.len()];
+                    lines.push([a[0] - o[0], a[1] - o[1], b[0] - o[0], b[1] - o[1]]);
+                }
+            }
+            Tile {
+                bytes: 64 + lines.len() * 16 + batch.vertices.len() * 8,
+                shape: (!lines.is_empty()).then(|| gpu.upload_segments(&lines)),
+                size: [0; 2],
+                cells: Some(batch),
+            }
+        }
+    })
+}

@@ -1,0 +1,430 @@
+//! 行式表格：GEM、转录本坐标表、细胞边界顶点表。支持 csv/tsv（可 gzip）和 parquet。
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Context, Result, bail, ensure};
+use flate2::read::MultiGzDecoder;
+use parquet::arrow::ProjectionMask;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use isov_core::lang::tr;
+use isov_core::{Affine, Builder, Geometry, Polygon, Problem, Progress, SegmentationWriter, SpotShape};
+
+use crate::{Genes, Notes};
+
+const GENE: &[&str] = &["feature_name", "gene", "geneName", "gene_name", "target", "geneID", "gene_id"];
+const X: &[&str] = &["x_location", "global_x", "x_global_px", "x"];
+const Y: &[&str] = &["y_location", "global_y", "y_global_px", "y"];
+const COUNT: &[&str] = &["MIDCount", "MIDCounts", "UMICount", "count", "counts"];
+const QV: &[&str] = &["qv"];
+const CELL: &[&str] = &["cell_id", "cellID", "cell", "label_id"];
+const VX: &[&str] = &["vertex_x", "x"];
+const VY: &[&str] = &["vertex_y", "y"];
+
+/// Xenium 官方流程使用的质量阈值。
+const MIN_QV: f64 = 20.0;
+/// 转录本坐标的量化步长，远小于光学定位精度。
+const TRANSCRIPT_UNIT_UM: f64 = 0.1;
+
+pub enum Kind {
+    Gem,
+    Transcripts,
+    Unknown(#[allow(dead_code)] Vec<String>),
+}
+
+pub fn is_table(name: &str) -> bool {
+    let name = name.strip_suffix(".gz").unwrap_or(name);
+    [".gem", ".csv", ".tsv", ".txt", ".parquet"].iter().any(|e| name.ends_with(e))
+}
+
+fn is_parquet(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("parquet"))
+}
+
+/// 统计从磁盘读了多少字节，用来估计进度。
+struct Counting<R> {
+    inner: R,
+    read: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+pub struct Text {
+    pub reader: Box<dyn BufRead>,
+    read: Arc<AtomicU64>,
+    size: u64,
+}
+
+impl Text {
+    pub fn fraction(&self) -> f32 {
+        fraction(&self.read, self.size)
+    }
+}
+
+fn fraction(read: &AtomicU64, size: u64) -> f32 {
+    read.load(Ordering::Relaxed) as f32 / size.max(1) as f32
+}
+
+/// 打开文本文件，按内容而不是扩展名判断是否 gzip。
+pub fn open_text(path: &Path) -> Result<Text> {
+    let file = File::open(path).with_context(|| path.display().to_string())?;
+    let size = file.metadata()?.len();
+    let read = Arc::new(AtomicU64::new(0));
+    let mut raw = BufReader::with_capacity(1 << 20, Counting { inner: file, read: read.clone() });
+    let reader: Box<dyn BufRead> = if raw.fill_buf()?.starts_with(&[0x1F, 0x8B]) {
+        Box::new(BufReader::with_capacity(1 << 20, MultiGzDecoder::new(raw)))
+    } else {
+        Box::new(raw)
+    };
+    Ok(Text { reader, read, size })
+}
+
+struct Delimited {
+    csv: csv::Reader<Box<dyn BufRead>>,
+    header: Vec<String>,
+    read: Arc<AtomicU64>,
+    size: u64,
+}
+
+fn open_delimited(path: &Path) -> Result<Delimited> {
+    let Text { mut reader, read, size } = open_text(path)?;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        ensure!(reader.read_line(&mut line)? > 0, "{}", tr("文件是空的", "the file is empty"));
+        if !line.starts_with('#') && !line.trim().is_empty() {
+            break;
+        }
+    }
+    let line = line.trim_start_matches('\u{feff}').trim_end();
+    let delimiter = if line.contains('\t') { b'\t' } else { b',' };
+    let header = line.split(delimiter as char).map(|c| c.trim().trim_matches('"').to_owned()).collect();
+    let csv = csv::ReaderBuilder::new().has_headers(false).delimiter(delimiter).flexible(true).from_reader(reader);
+    Ok(Delimited { csv, header, read, size })
+}
+
+fn parquet_columns(path: &Path) -> Result<Vec<String>> {
+    let b = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
+    Ok(b.schema().fields().iter().map(|f| f.name().clone()).collect())
+}
+
+fn find(header: &[String], names: &[&str]) -> Option<usize> {
+    names.iter().find_map(|n| header.iter().position(|h| h.eq_ignore_ascii_case(n)))
+}
+
+fn require(header: &[String], names: &[&str]) -> Result<usize> {
+    match find(header, names) {
+        Some(i) => Ok(i),
+        None => bail!(Problem::new(
+            "missing_column",
+            format!("{} {}", tr("缺少列", "missing column"), names.join(" / ")),
+            format!("{} {}", tr("文件里的列：", "columns in the file:"), header.join(", ")),
+        )),
+    }
+}
+
+pub fn kind(path: &Path) -> Result<Kind> {
+    let header = if is_parquet(path) { parquet_columns(path)? } else { open_delimited(path)?.header };
+    let has = |names| find(&header, names).is_some();
+    let gem = has(&["geneID"]) && has(&["x"]) && has(&["y"]) && has(&COUNT[..3]);
+    Ok(if gem {
+        Kind::Gem
+    } else if has(GENE) && has(X) && has(Y) {
+        Kind::Transcripts
+    } else {
+        Kind::Unknown(header)
+    })
+}
+
+/// 表格中的一行，按请求的列顺序给出文本。数值列也以文本传递，由使用方解析。
+pub enum Cell<'a> {
+    Text(&'a [u8]),
+    Num(f64),
+    Missing,
+}
+
+impl Cell<'_> {
+    pub fn num(&self) -> Result<f64> {
+        Ok(match self {
+            Cell::Num(v) => *v,
+            Cell::Text(b) => std::str::from_utf8(b)?.trim().parse().with_context(|| {
+                format!("{}: {:?}", tr("不是数字", "not a number"), String::from_utf8_lossy(b))
+            })?,
+            Cell::Missing => bail!("{}", tr("缺少数值", "missing value")),
+        })
+    }
+}
+
+/// 逐行读取指定的列。`columns` 是表头中的下标，`None` 表示该列不存在。
+pub fn rows(
+    path: &Path,
+    columns: &[Option<usize>],
+    mut each: impl FnMut(&[Cell]) -> Result<()>,
+    mut tick: impl FnMut(f32) -> Result<()>,
+) -> Result<()> {
+    if is_parquet(path) {
+        return parquet_rows(path, columns, each, tick);
+    }
+    let mut d = open_delimited(path)?;
+    let mut rec = csv::ByteRecord::new();
+    let mut n = 0u64;
+    while d.csv.read_byte_record(&mut rec)? {
+        let cells: Cells = columns
+            .iter()
+            .map(|c| c.and_then(|i| rec.get(i)).filter(|b| !b.is_empty()).map_or(Cell::Missing, Cell::Text))
+            .collect();
+        each(&cells.0[..cells.1]).with_context(|| format!("{} {}", tr("数据行", "data row"), n + 1))?;
+        n += 1;
+        if n.is_multiple_of(1 << 20) {
+            tick(fraction(&d.read, d.size))?;
+        }
+    }
+    Ok(())
+}
+
+/// 固定容量的列数组，避免每行分配。
+struct Cells<'a>([Cell<'a>; 8], usize);
+
+impl<'a> FromIterator<Cell<'a>> for Cells<'a> {
+    fn from_iter<I: IntoIterator<Item = Cell<'a>>>(iter: I) -> Self {
+        let mut out = Cells([const { Cell::Missing }; 8], 0);
+        for c in iter {
+            out.0[out.1] = c;
+            out.1 += 1;
+        }
+        out
+    }
+}
+
+fn parquet_rows(
+    path: &Path,
+    columns: &[Option<usize>],
+    mut each: impl FnMut(&[Cell]) -> Result<()>,
+    mut tick: impl FnMut(f32) -> Result<()>,
+) -> Result<()> {
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Float64Type;
+    use arrow_array::{Array, ArrayRef};
+    use arrow_schema::DataType;
+
+    let b = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
+    let names: Vec<String> = b.schema().fields().iter().map(|f| f.name().clone()).collect();
+    let total = b.metadata().file_metadata().num_rows().max(1);
+    let wanted: Vec<Option<&String>> = columns.iter().map(|c| c.map(|i| &names[i])).collect();
+    let mask = ProjectionMask::roots(b.parquet_schema(), columns.iter().flatten().copied());
+    let mut done = 0i64;
+    for batch in b.with_projection(mask).with_batch_size(65_536).build()? {
+        let batch = batch?;
+        enum Col {
+            Text(ArrayRef),
+            Num(ArrayRef),
+            None,
+        }
+        let cols: Vec<Col> = wanted
+            .iter()
+            .map(|name| -> Result<Col> {
+                let Some(name) = name else { return Ok(Col::None) };
+                let a = batch.column_by_name(name).context("column")?;
+                let is_num = a.data_type().is_numeric() || a.data_type() == &DataType::Boolean;
+                Ok(if is_num {
+                    Col::Num(arrow_cast::cast(a, &DataType::Float64)?)
+                } else {
+                    Col::Text(arrow_cast::cast(a, &DataType::Utf8)?)
+                })
+            })
+            .collect::<Result<_>>()?;
+        for i in 0..batch.num_rows() {
+            let cells: Cells = cols
+                .iter()
+                .map(|c| match c {
+                    Col::Text(a) if a.is_valid(i) => Cell::Text(a.as_string::<i32>().value(i).as_bytes()),
+                    Col::Num(a) if a.is_valid(i) => Cell::Num(a.as_primitive::<Float64Type>().value(i)),
+                    _ => Cell::Missing,
+                })
+                .collect();
+            each(&cells.0[..cells.1])?;
+        }
+        done += batch.num_rows() as i64;
+        tick(done as f32 / total as f32)?;
+    }
+    Ok(())
+}
+
+pub fn header(path: &Path) -> Result<Vec<String>> {
+    if is_parquet(path) { parquet_columns(path) } else { Ok(open_delimited(path)?.header) }
+}
+
+fn parse_u32(b: Option<&[u8]>) -> Result<u32> {
+    let b = b.context(tr("列数不足", "too few columns"))?.trim_ascii();
+    let mut v = 0u32;
+    ensure!(!b.is_empty(), "{}", tr("缺少数值", "missing value"));
+    for &c in b {
+        ensure!(
+            c.is_ascii_digit(),
+            "{}: {:?}",
+            tr("应为非负整数", "expected a non-negative integer"),
+            String::from_utf8_lossy(b)
+        );
+        v = v.checked_mul(10).and_then(|v| v.checked_add((c - b'0') as u32)).context("integer overflow")?;
+    }
+    Ok(v)
+}
+
+pub(crate) fn stereo_geometry() -> Geometry {
+    // DNB 中心距 500 nm，直径约 220 nm；按占满格子显示，便于看清。
+    Geometry { unit_um: 0.5, origin_um: [0.0; 2], tile_size: 256, spot_shape: SpotShape::Square, spot_um: 0.5 }
+}
+
+/// GEM：`geneID [geneName] x y MIDCount ...`，坐标是 DNB 编号。
+pub fn import_gem(path: &Path, out: &Path, sample: &str, progress: &Progress, notes: &mut Notes) -> Result<Option<Affine>> {
+    for line in open_text(path)?.reader.lines().take(50) {
+        let line = line?;
+        if !line.starts_with('#') {
+            break;
+        }
+        if let Some((k, v)) = line.trim_start_matches('#').split_once('=')
+            && matches!(k.trim(), "OffsetX" | "OffsetY")
+            && v.trim() != "0"
+        {
+            notes.push(format!(
+                "{} {}",
+                line.trim(),
+                tr(
+                    "：坐标按文件原样保留。若染色图与表达错位，请在导入图像时填写偏移",
+                    ": coordinates kept as written; if images look shifted, set an offset when adding them"
+                )
+            ));
+        }
+    }
+    let mut d = open_delimited(path)?;
+    let id = require(&d.header, &["geneID"])?;
+    let name = find(&d.header, &["geneName", "gene_name"]).unwrap_or(id);
+    let (x, y) = (require(&d.header, &["x"])?, require(&d.header, &["y"])?);
+    let count = require(&d.header, COUNT)?;
+
+    let geometry = stereo_geometry();
+    let mut b = Builder::new(out, "stereo-seq", sample, geometry)?;
+    let mut genes = Genes::default();
+    let mut rec = csv::ByteRecord::new();
+    let mut n = 0u64;
+    while d.csv.read_byte_record(&mut rec)? {
+        let mut row = || -> Result<()> {
+            let key = rec.get(id).context(tr("列数不足", "too few columns"))?;
+            let g = genes.get(&mut b, key, || String::from_utf8_lossy(rec.get(name).unwrap_or(key)).into_owned());
+            b.push(g, parse_u32(rec.get(x))?, parse_u32(rec.get(y))?, parse_u32(rec.get(count))?)
+        };
+        row().with_context(|| format!("{} {}", tr("数据行", "data row"), n + 1))?;
+        n += 1;
+        if n.is_multiple_of(1 << 20) {
+            progress.report(tr("读取表达", "Reading expression"), fraction(&d.read, d.size))?;
+        }
+    }
+    b.finish(progress)?;
+    Ok(Some(Affine::scale_offset(geometry.unit_um, geometry.origin_um)))
+}
+
+/// 单分子坐标表。坐标量化到 0.1 µm。
+pub fn import_transcripts(
+    path: &Path,
+    out: &Path,
+    sample: &str,
+    unit_um: f64,
+    progress: &Progress,
+    notes: &mut Notes,
+) -> Result<Option<Affine>> {
+    let h = header(path)?;
+    let cols = [Some(require(&h, GENE)?), Some(require(&h, X)?), Some(require(&h, Y)?), find(&h, COUNT), find(&h, QV)];
+    let keep = |c: &[Cell]| -> Result<bool> { Ok(matches!(c[4], Cell::Missing) || c[4].num()? >= MIN_QV) };
+
+    // 坐标可能为负，先扫一遍确定原点。
+    let mut lo = [f64::MAX; 2];
+    let stage = tr("扫描坐标范围", "Scanning coordinates");
+    rows(
+        path,
+        &cols,
+        |c| {
+            if keep(c)? {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(c[k + 1].num()? * unit_um);
+                }
+            }
+            Ok(())
+        },
+        |f| progress.report(stage, f),
+    )?;
+    // 原点非负时保持 0，这样坐标与原始文件一致。
+    let origin = lo.map(|v| if v < 0.0 { v.floor() } else { 0.0 });
+    let geometry = Geometry {
+        unit_um: TRANSCRIPT_UNIT_UM,
+        origin_um: origin,
+        tile_size: 1024,
+        spot_shape: SpotShape::Point,
+        spot_um: 0.0,
+    };
+    let mut b = Builder::new(out, "transcripts", sample, geometry)?;
+    let mut genes = Genes::default();
+    let mut dropped = 0u64;
+    rows(
+        path,
+        &cols,
+        |c| {
+            if !keep(c)? {
+                dropped += 1;
+                return Ok(());
+            }
+            let Cell::Text(key) = c[0] else { bail!("{}", tr("缺少基因名", "missing gene name")) };
+            let g = genes.get(&mut b, key, || String::from_utf8_lossy(key).into_owned());
+            let q = |k: usize| -> Result<u32> {
+                Ok(((c[k + 1].num()? * unit_um - origin[k]) / TRANSCRIPT_UNIT_UM).floor().max(0.0) as u32)
+            };
+            let n = if matches!(c[3], Cell::Missing) { 1 } else { c[3].num()? as u32 };
+            b.push(g, q(0)?, q(1)?, n)
+        },
+        |f| progress.report(tr("读取表达", "Reading expression"), f),
+    )?;
+    if dropped > 0 {
+        notes.push(format!("{} {dropped}", tr("已略去 QV < 20 的低质量转录本，数量", "transcripts with QV < 20 omitted:")));
+    }
+    b.finish(progress)?;
+    Ok(None)
+}
+
+/// 细胞边界顶点表：同一细胞的顶点连续出现。
+pub fn import_vertices(path: &Path, to_um: Affine, out: &mut SegmentationWriter, progress: &Progress) -> Result<()> {
+    let h = header(path)?;
+    let cols = [Some(require(&h, CELL)?), Some(require(&h, VX)?), Some(require(&h, VY)?)];
+    let mut cur = Polygon { id: String::new(), points: Vec::new() };
+    rows(
+        path,
+        &cols,
+        |c| {
+            let id = match &c[0] {
+                Cell::Text(b) => String::from_utf8_lossy(b).into_owned(),
+                Cell::Num(v) => v.to_string(),
+                Cell::Missing => bail!("{}", tr("缺少细胞编号", "missing cell id")),
+            };
+            if id != cur.id {
+                let done = std::mem::replace(&mut cur, Polygon { id, points: Vec::new() });
+                if !done.points.is_empty() {
+                    out.push(done);
+                }
+            }
+            cur.points.push(to_um.apply(c[1].num()?, c[2].num()?).map(|v| v as f32));
+            Ok(())
+        },
+        |f| progress.report(tr("读取细胞边界", "Reading cell boundaries"), f),
+    )?;
+    if !cur.points.is_empty() {
+        out.push(cur);
+    }
+    Ok(())
+}

@@ -1,0 +1,385 @@
+//! 各平台原始数据到 iSOV 的转换。平台差异只存在于这个 crate。
+//!
+//! 新增一个平台只需要两步：在 [`detect`] 里认出它，再写一个把记录推给 `Builder` 的函数。
+
+mod gef;
+mod image;
+mod mask;
+mod mtx;
+mod polygons;
+mod table;
+mod visium_hd;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use rust_hdf5::H5File;
+use isov_core::lang::tr;
+use isov_core::{Affine, Builder, Problem, Progress, IsovFile};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    StereoGem,
+    StereoGef,
+    VisiumHd,
+    SpotMatrix,
+    Transcripts,
+}
+
+impl Platform {
+    /// 写入文件、也供命令行使用的稳定名称。
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::StereoGem | Self::StereoGef => "stereo-seq",
+            Self::VisiumHd => "visium-hd",
+            Self::SpotMatrix => "spot-matrix",
+            Self::Transcripts => "transcripts",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StereoGem => "Stereo-seq (GEM)",
+            Self::StereoGef => "Stereo-seq (GEF)",
+            Self::VisiumHd => "Visium HD (2 µm)",
+            Self::SpotMatrix => tr("矩阵 + 坐标（百创 S3000 等）", "Matrix + positions (BMK S3000, ...)"),
+            Self::Transcripts => tr("转录本坐标表（Xenium 等）", "Transcript table (Xenium, ...)"),
+        }
+    }
+
+    /// 需要用户确认捕获点间距才能换算成微米。
+    pub fn needs_pitch(self) -> bool {
+        self == Self::SpotMatrix
+    }
+}
+
+/// 识别结果：是什么平台，以及旁边有哪些可以一起导入的图层。
+#[derive(Clone, Debug)]
+pub struct Detected {
+    pub platform: Platform,
+    /// 实际要读取的文件或目录。
+    pub path: PathBuf,
+    pub images: Vec<PathBuf>,
+    pub cells: Vec<PathBuf>,
+    pub sample: String,
+}
+
+/// 图层的放置方式。省略时使用平台给出的配准。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub um_per_px: f64,
+    pub offset_um: [f64; 2],
+}
+
+#[derive(Clone, Debug)]
+pub struct Layer {
+    pub path: PathBuf,
+    /// 省略时取文件名。
+    pub name: Option<String>,
+    pub placement: Option<Placement>,
+}
+
+impl Layer {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, name: None, placement: None }
+    }
+
+    fn name(&self) -> String {
+        self.name.clone().unwrap_or_else(|| stem(&self.path))
+    }
+}
+
+pub struct Job {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub sample: Option<String>,
+    /// 相邻捕获点的中心距，仅用于 [`Platform::SpotMatrix`]。
+    pub pitch_um: f64,
+    /// 转录本表里一个坐标单位等于多少微米。
+    pub unit_um: f64,
+    pub images: Vec<Layer>,
+    pub cells: Vec<Layer>,
+    /// 允许覆盖已有的输出文件。
+    pub overwrite: bool,
+}
+
+pub const BMK_S3000_PITCH_UM: f64 = 3.5;
+
+impl Job {
+    pub fn new(input: PathBuf, output: PathBuf) -> Self {
+        Self {
+            input,
+            output,
+            sample: None,
+            pitch_um: BMK_S3000_PITCH_UM,
+            unit_um: 1.0,
+            images: Vec::new(),
+            cells: Vec::new(),
+            overwrite: false,
+        }
+    }
+}
+
+/// 导入过程中值得告诉用户的事，例如跳过了多少无效轮廓。
+pub type Notes = Vec<String>;
+
+fn exists(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    names.iter().map(|n| dir.join(n)).find(|p| p.exists())
+}
+
+fn lower_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().to_lowercase()
+}
+
+/// 去掉所有已知扩展名的文件名。
+pub fn stem(path: &Path) -> String {
+    let mut name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    while let Some((head, ext)) = name.rsplit_once('.') {
+        let known = [
+            "gz", "gem", "gef", "cellbin", "tissue", "raw", "isov", "h5", "tif", "tiff", "ome", "png", "jpg", "jpeg", "csv",
+            "tsv", "txt", "parquet", "geojson", "json",
+        ];
+        if head.is_empty() || !known.contains(&ext.to_lowercase().as_str()) {
+            break;
+        }
+        name = head.to_owned();
+    }
+    name
+}
+
+/// 判断一个文件或文件夹是什么数据。只看文件名和表头，不读取表达数据。
+pub fn detect(path: &Path) -> Result<Detected> {
+    if !path.exists() {
+        bail!(Problem::new(
+            "file_not_found",
+            format!("{}: {}", tr("找不到", "not found"), path.display()),
+            tr("检查路径", "check the path"),
+        ));
+    }
+    let found = |platform, path: &Path| Detected {
+        platform,
+        path: path.to_owned(),
+        images: Vec::new(),
+        cells: Vec::new(),
+        sample: stem(path),
+    };
+    let mut hit = if path.is_dir() {
+        if let Some(bin) = visium_hd::find(path) {
+            let mut d = found(Platform::VisiumHd, &bin);
+            for root in path.ancestors().take(3).chain(bin.ancestors().take(4)) {
+                for seg in ["segmented_outputs/cell_segmentations.geojson", "segmented_outputs/nucleus_segmentations.geojson"] {
+                    let p = root.join(seg);
+                    if p.exists() && !d.cells.contains(&p) {
+                        d.cells.push(p);
+                    }
+                }
+            }
+            Some(d)
+        } else if mtx::find(path).is_some() {
+            Some(found(Platform::SpotMatrix, path))
+        } else if let Some(t) = exists(path, &["transcripts.parquet", "transcripts.csv.gz", "detected_transcripts.csv"]) {
+            let mut d = found(Platform::Transcripts, &t);
+            d.cells.extend(exists(path, &["cell_boundaries.parquet", "cell_boundaries.csv.gz"]));
+            Some(d)
+        } else {
+            None
+        }
+    } else {
+        let name = lower_name(path);
+        if name.ends_with(".gef") {
+            match gef::has_expression(path)? {
+                true => Some(found(Platform::StereoGef, path)),
+                false => None,
+            }
+        } else if table::is_table(&name) {
+            match table::kind(path)? {
+                table::Kind::Gem => Some(found(Platform::StereoGem, path)),
+                table::Kind::Transcripts => Some(found(Platform::Transcripts, path)),
+                table::Kind::Unknown(_) => None,
+            }
+        } else if name.ends_with("matrix.mtx.gz") || name.ends_with("matrix.mtx") {
+            path.parent().filter(|p| mtx::find(p).is_some()).map(|p| found(Platform::SpotMatrix, p))
+        } else {
+            None
+        }
+    };
+    if let Some(d) = &mut hit {
+        if path.is_dir() {
+            d.sample = stem(&path.canonicalize().unwrap_or_else(|_| path.to_owned()));
+        }
+        return Ok(d.clone());
+    }
+    bail!(Problem::new(
+        "unrecognized_input",
+        format!("{}: {}", tr("认不出这是哪种表达数据", "not a recognized expression dataset"), path.display()),
+        tr(
+            "支持：.gem(.gz)、含 bin1 的 .gef、Visium HD 输出目录、matrix.mtx + barcodes_pos 目录、含 gene/x/y 列的 csv 或 parquet",
+            "supported: .gem(.gz); .gef with bin1; a Visium HD output folder; a folder with matrix.mtx + barcodes_pos; csv or parquet with gene/x/y columns",
+        ),
+    ))
+}
+
+/// 完整导入。先写临时文件，全部成功后才改名，所以失败或取消不会留下半个文件。
+pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
+    let found = detect(&job.input)?;
+    if job.output.exists() && !job.overwrite {
+        bail!(Problem::new(
+            "output_exists",
+            format!("{}: {}", tr("输出文件已存在", "output already exists"), job.output.display()),
+            tr("换一个文件名，或允许覆盖", "choose another path or pass --overwrite"),
+        ));
+    }
+    for layer in job.images.iter().chain(&job.cells) {
+        check_exists(&layer.path)?;
+    }
+    for (what, v) in [("pitch_um", job.pitch_um), ("unit_um", job.unit_um)] {
+        if !(v > 0.0 && v.is_finite()) {
+            bail!(Problem::new("invalid_value", format!("{what} = {v}"), tr("必须是正数", "must be a positive number")));
+        }
+    }
+    let mut partial = job.output.clone().into_os_string();
+    partial.push(".partial");
+    let partial = Partial(PathBuf::from(partial));
+    let sample = job.sample.clone().unwrap_or_else(|| found.sample.clone());
+
+    let mut notes = Notes::new();
+    let pixel = match found.platform {
+        Platform::StereoGem => table::import_gem(&found.path, &partial.0, &sample, progress, &mut notes)?,
+        Platform::StereoGef => gef::import(&found.path, &partial.0, &sample, progress)?,
+        Platform::VisiumHd => visium_hd::import(&found.path, &partial.0, &sample, progress)?,
+        Platform::SpotMatrix => mtx::import(&found.path, &partial.0, &sample, job.pitch_um, progress, &mut notes)?,
+        Platform::Transcripts => {
+            table::import_transcripts(&found.path, &partial.0, &sample, job.unit_um, progress, &mut notes)?
+        }
+    };
+    let file = H5File::open_rw(&partial.0)?;
+    if let Some(p) = pixel {
+        isov_core::set_pixel_transform(&file, p)?;
+    }
+    add_to(&file, pixel, &job.images, &job.cells, progress, &mut notes)?;
+    file.close()?;
+    std::fs::rename(&partial.0, &job.output)
+        .with_context(|| format!("{} {}", tr("无法写入", "cannot write"), job.output.display()))?;
+    Ok(notes)
+}
+
+/// 给已有的 iSOV 文件追加图像或细胞边界。在副本上操作，成功后替换，原文件不会损坏。
+pub fn add_layers(path: &Path, images: &[Layer], cells: &[Layer], progress: &Progress) -> Result<Notes> {
+    for layer in images.iter().chain(cells) {
+        check_exists(&layer.path)?;
+    }
+    let pixel = IsovFile::open(path)?.pixel_transform;
+    let mut partial = path.to_owned().into_os_string();
+    partial.push(".partial");
+    let partial = Partial(PathBuf::from(partial));
+    progress.report(tr("准备文件", "Preparing the file"), 0.0)?;
+    std::fs::copy(path, &partial.0)?;
+    let mut notes = Notes::new();
+    let file = H5File::open_rw(&partial.0)?;
+    add_to(&file, pixel, images, cells, progress, &mut notes)?;
+    file.close()?;
+    std::fs::rename(&partial.0, path)?;
+    Ok(notes)
+}
+
+fn check_exists(path: &Path) -> Result<()> {
+    if path.is_file() {
+        return Ok(());
+    }
+    bail!(Problem::new(
+        "file_not_found",
+        format!("{}: {}", tr("找不到文件", "file not found"), path.display()),
+        tr("检查路径", "check the path"),
+    ))
+}
+
+struct Partial(PathBuf);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn add_to(
+    file: &H5File,
+    pixel: Option<Affine>,
+    images: &[Layer],
+    cells: &[Layer],
+    progress: &Progress,
+    notes: &mut Notes,
+) -> Result<()> {
+    let place = |layer: &Layer| -> Option<Affine> {
+        layer.placement.map(|p| Affine::scale_offset(p.um_per_px, p.offset_um)).or(pixel)
+    };
+    let need = |layer: &Layer| {
+        place(layer).ok_or_else(|| {
+            Problem::new(
+                "missing_pixel_size",
+                format!("{}: {}", tr("不知道像素大小", "unknown pixel size"), layer.path.display()),
+                tr("请填写每像素多少微米", "pass the pixel size, e.g. --um-per-px 0.2125"),
+            )
+        })
+    };
+    for layer in images {
+        image::import(file, &layer.path, &layer.name(), need(layer)?, progress)
+            .with_context(|| layer.path.display().to_string())?;
+    }
+    for layer in cells {
+        let name = lower_name(&layer.path);
+        let mut out = isov_core::SegmentationWriter::new();
+        let context = || layer.path.display().to_string();
+        progress.report(tr("读取细胞边界", "Reading cell boundaries"), 0.0)?;
+        if name.ends_with(".gef") {
+            gef::import_cells(&layer.path, &mut out, progress)
+        } else if name.ends_with(".geojson") || name.ends_with(".json") {
+            need(layer).map_err(Into::into).and_then(|t| polygons::import_geojson(&layer.path, t, &mut out, progress))
+        } else if table::is_table(&name) {
+            // 顶点表约定为微米，除非显式给出像素大小。
+            let t = layer.placement.map_or(Affine::scale_offset(1.0, [0.0; 2]), |p| Affine::scale_offset(p.um_per_px, p.offset_um));
+            table::import_vertices(&layer.path, t, &mut out, progress)
+        } else {
+            need(layer).map_err(Into::into).and_then(|t| mask::import(&layer.path, t, &mut out, progress))
+        }
+        .with_context(context)?;
+        if out.skipped() > 0 {
+            notes.push(format!(
+                "{}: {} {}",
+                layer.name(),
+                tr("跳过了无效的细胞轮廓，数量", "invalid cell outlines skipped:"),
+                out.skipped()
+            ));
+        }
+        out.write(file, &layer.name()).with_context(context)?;
+    }
+    Ok(())
+}
+
+/// 基因去重：同一个 ID 只登记一次。
+#[derive(Default)]
+struct Genes {
+    by_key: HashMap<Box<[u8]>, u32>,
+    last: (Vec<u8>, u32),
+}
+
+impl Genes {
+    /// 数据通常按基因或按细胞成串出现，先和上一个比较能省掉大部分哈希。
+    fn get(&mut self, builder: &mut Builder, key: &[u8], name: impl FnOnce() -> String) -> u32 {
+        if !self.by_key.is_empty() && self.last.0 == key {
+            return self.last.1;
+        }
+        let id = match self.by_key.get(key) {
+            Some(&id) => id,
+            None => {
+                let id = builder.add_gene(&String::from_utf8_lossy(key), &name());
+                self.by_key.insert(key.into(), id);
+                id
+            }
+        };
+        self.last.0.clear();
+        self.last.0.extend_from_slice(key);
+        self.last.1 = id;
+        id
+    }
+}

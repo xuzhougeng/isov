@@ -1,0 +1,22 @@
+[package]
+name = "isov-import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arrow-array = "60.2.0"
+arrow-cast = "60.2.0"
+arrow-schema = "60.2.0"
+csv = "1.4.0"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png"] }
+parquet = { version = "60.2.0", default-features = false, features = ["arrow", "snap", "zstd", "flate2-zlib-rs", "lz4", "brotli"] }
+rayon.workspace = true
+rust-hdf5.workspace = true
+isov-core.workspace = true
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile.workspace = true
+tiff = { version = "0.11.3", features = ["zstd"] }

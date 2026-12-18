@@ -1,0 +1,11 @@
+[package]
+name = "isov-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rust-hdf5.workspace = true
+anyhow.workspace = true
+rayon.workspace = true
+tempfile.workspace = true

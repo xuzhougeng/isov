@@ -1,0 +1,23 @@
+[package]
+name = "isov-viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "isov-viewer"
+path = "src/main.rs"
+
+[dependencies]
+isov-core.workspace = true
+isov-import.workspace = true
+anyhow.workspace = true
+bytemuck = { version = "1.25.2", features = ["derive"] }
+crossbeam-channel = "0.5.17"
+eframe = { version = "0.35.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+rfd = "0.18.0"
+sys-locale = "0.3.2"
+
+[dev-dependencies]
+egui_kittest = { version = "0.35.0", features = ["wgpu", "eframe"] }
+image = { version = "0.25", default-features = false }
