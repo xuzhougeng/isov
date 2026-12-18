@@ -72,7 +72,7 @@ The packages are not code-signed yet, so you have to allow the app once:
 
 <img src="docs/images/missed.en.png" alt="The iSOV viewer: three clusters of T cell signal, none of them with an outline">
 
-The interface is in English or Chinese and follows your system language.
+The interface is in English or Chinese. It follows your system language, and you can switch it at the top of the window.
 
 > [!NOTE]
 > Marker sets, coloring by cell metadata and rotation were added after v0.1.0. They are not in the current packages yet; [build from source](#build-from-source) to use them.
