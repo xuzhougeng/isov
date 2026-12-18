@@ -586,9 +586,19 @@ impl IsovFile {
         metadata::read(&self.file, layer, name)
     }
 
-    /// 每个细胞的中心，微米。有 metadata 的图层才有。
+    /// 一套细胞边界导入时的文件名。较早的文件没有记录。
+    pub fn segmentation_source(&self, layer: &str) -> Option<String> {
+        self.file.root_group().group(&format!("segmentations/{layer}")).ok()?.attr_string("source").ok()
+    }
+
+    /// 每个细胞的中心，微米。文件里只有带 metadata 的图层存了中心，其余的由顶点算出。
     pub fn cell_centers(&self, layer: &str) -> Result<Vec<[f32; 2]>> {
-        let flat = self.file.dataset(&format!("segmentations/{layer}/center"))?.read_raw::<f32>()?;
+        let base = format!("segmentations/{layer}");
+        let stored = self.file.root_group().group(&base)?.dataset_names()?.iter().any(|d| d == "center");
+        let flat = match stored {
+            true => self.file.dataset(&format!("{base}/center"))?.read_raw::<f32>()?,
+            false => metadata::centers(&self.file, &base)?,
+        };
         Ok(flat.as_chunks::<2>().0.to_vec())
     }
 }

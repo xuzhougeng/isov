@@ -14,6 +14,56 @@ pub const PALETTE: [[u8; 3]; 8] = [
     [0xE5, 0xE7, 0xEB],
 ];
 
+/// 调色板上另外给出的颜色：常用的纯色，以及黑白。
+pub const PURE: [[u8; 3]; 8] = [
+    [0xFF, 0x00, 0x00],
+    [0x00, 0xFF, 0x00],
+    [0x00, 0x00, 0xFF],
+    [0xFF, 0xFF, 0x00],
+    [0xFF, 0x00, 0xFF],
+    [0x00, 0xFF, 0xFF],
+    [0xFF, 0xFF, 0xFF],
+    [0x00, 0x00, 0x00],
+];
+
+/// 颜色代码 `#RRGGBB` 或 `#RGB`，`#` 可以省略。
+pub fn parse_color(text: &str) -> Option<[u8; 3]> {
+    let text = text.trim();
+    let code = text.strip_prefix('#').unwrap_or(text);
+    if !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(code, 16).ok()?;
+    match code.len() {
+        6 => Some([v >> 16, v >> 8, v].map(|c| c as u8)),
+        3 => Some([v >> 8, v >> 4, v].map(|c| (c & 0xF) as u8 * 0x11)),
+        _ => None,
+    }
+}
+
+pub fn color_code([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// 没有指定颜色时细胞边界的颜色。`bright` 表示背景是浅色的彩色染色（H&E）。
+pub fn cell_color(bright: bool) -> [u8; 3] {
+    if bright { [0x14, 0x14, 0x1F] } else { [0xFF; 3] }
+}
+
+/// 细胞轮廓和填充的默认不透明度。填充要透出下面的染色。
+pub const CONTOUR_OPACITY: f32 = 0.85;
+pub const MASK_OPACITY: f32 = 0.5;
+
+/// 细胞边界的显示方式，返回是否画轮廓、是否填充。
+pub fn cell_style(text: &str) -> Option<[bool; 2]> {
+    Some(match text {
+        "contour" => [true, false],
+        "mask" => [false, true],
+        "both" => [true, true],
+        _ => return None,
+    })
+}
+
 /// 细胞分类的颜色。比基因的颜色沉一些，基因的点画在上面仍然看得清。
 const CATEGORIES: [[u8; 3]; 20] = [
     [0x1F, 0x77, 0xB4],
@@ -122,4 +172,17 @@ pub fn nice_length(max: f64) -> f64 {
 pub fn density_floor(geometry: &Geometry, texel_um: f64, n_levels: u32) -> u32 {
     let least = (1.5 * geometry.spot_um).max(1.0);
     ((least / texel_um).log2().ceil().max(0.0) as u32).min(n_levels - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_codes() {
+        assert_eq!(parse_color(" #1f77B4 "), Some([0x1F, 0x77, 0xB4]));
+        assert_eq!((parse_color("F0a"), parse_color("000000")), (Some([0xFF, 0x00, 0xAA]), Some([0; 3])));
+        assert!(["", "#", "#12", "#12345", "#1234567", "red", "+12345", "红"].iter().all(|t| parse_color(t).is_none()));
+        assert!(PALETTE.iter().chain(&PURE).all(|c| parse_color(&color_code(*c)) == Some(*c)));
+    }
 }

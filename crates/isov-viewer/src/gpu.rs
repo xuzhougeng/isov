@@ -1,7 +1,7 @@
 //! GPU 资源与绘制。瓦片在工作线程里直接上传，界面线程只提交绘制命令。
 
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use eframe::egui_wgpu::{self, wgpu};
 use isov_core::Bin;
@@ -59,6 +59,7 @@ pub struct Gpu {
     uniform_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    white: OnceLock<wgpu::BindGroup>,
 }
 
 impl Gpu {
@@ -154,6 +155,7 @@ impl Gpu {
         });
         Self {
             sampler,
+            white: OnceLock::new(),
             queue: rs.queue.clone(),
             points,
             images,
@@ -194,6 +196,11 @@ impl Gpu {
 
     pub fn upload_lut(&self, colors: &[[u8; 4]; 256]) -> wgpu::BindGroup {
         self.texture(256, 1, 4, colors.as_flattened())
+    }
+
+    /// 全白的色表。细胞填成同一个颜色时用，颜色由 uniform 给出。
+    pub fn white(&self) -> wgpu::BindGroup {
+        self.white.get_or_init(|| self.upload_lut(&[[255; 4]; 256])).clone()
     }
 
     /// `channels` 为 1 或 4。

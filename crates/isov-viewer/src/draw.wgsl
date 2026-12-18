@@ -1,5 +1,5 @@
 // 几种图元共用一个 uniform：点（表达）、贴图（图像和总表达）、线段（细胞边界）、
-// 填色（细胞 metadata：放大时是多边形，看全片时每个细胞一个圆点）。
+// 填色（细胞内部：放大时是多边形，看全片时每个细胞一个圆点）。
 // 位置以画布左上角为原点，单位是物理像素。
 
 struct Draw {
@@ -124,7 +124,7 @@ fn line_fs(p: Line) -> @location(0) vec4f {
     return vec4f(d.color.rgb * a, a);
 }
 
-// 细胞填色。slot 是 256 色表里的位置，隐藏的分类在表里是全透明。
+// 细胞填色。slot 是 256 色表里的位置，隐藏的分类在表里是全透明。填成同一个颜色时色表全白。
 struct Cell {
     @builtin(position) pos: vec4f,
     @location(0) offset: vec2f,
@@ -140,7 +140,7 @@ fn fill_vs(@location(0) at: vec2f, @location(1) slot: u32) -> Cell {
 fn fill_fs(p: Cell) -> @location(0) vec4f {
     let c = textureLoad(tex, vec2u(p.slot, 0u), 0);
     let a = c.a * d.color.a;
-    return vec4f(c.rgb * a, a);
+    return vec4f(c.rgb * d.color.rgb * a, a);
 }
 
 @vertex
@@ -153,5 +153,5 @@ fn dot_vs(@builtin(vertex_index) i: u32, @location(0) at: vec2f, @location(1) sl
 fn dot_fs(p: Cell) -> @location(0) vec4f {
     let c = textureLoad(tex, vec2u(p.slot, 0u), 0);
     let a = clamp(d.params.x + 0.5 - length(p.offset), 0.0, 1.0) * c.a * d.color.a;
-    return vec4f(c.rgb * a, a);
+    return vec4f(c.rgb * d.color.rgb * a, a);
 }

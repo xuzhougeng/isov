@@ -74,7 +74,7 @@ iSOV 只做这一件事：把证据快速、如实地摆在一起，由你来判
 界面有中文和英文，默认跟随系统语言，可以在窗口上方随时切换。
 
 > [!NOTE]
-> 标记组、细胞 metadata 着色和旋转是 v0.1.0 之后加入的，现有安装包里还没有，需要[从源码构建](#从源码构建)。
+> 标记组、细胞 metadata 着色、旋转、多套边界切换和自选颜色是 v0.1.0 之后加入的，现有安装包里还没有，需要[从源码构建](#从源码构建)。
 
 <details>
 <summary><b>手边没有数据？生成一份模拟数据试试</b></summary>
@@ -101,7 +101,7 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 | 图层 | 格式 |
 |---|---|
 | 染色图 | TIFF（第一页）、PNG、JPEG。不支持 JPEG2000 压缩的 TIFF，需要先另存为其他压缩方式 |
-| 细胞边界 | 标签或二值 mask、GeoJSON、cellbin GEF、顶点表。Cellpose、StarDist 等导出的 TIFF 标签图可以直接用 |
+| 细胞边界 | 标签或二值 mask、GeoJSON、cellbin GEF、顶点表，可以同时放几套。Cellpose、StarDist 等导出的 TIFF 或 PNG 标签图可以直接用 |
 | 细胞 metadata | csv、tsv（可 gzip）、parquet，每行一个细胞。scanpy 的 `adata.obs.to_csv("obs.csv")` 可以直接用 |
 
 ## 能做什么
@@ -111,6 +111,13 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 **细胞 metadata 着色。** 导入细胞类型、聚类或总 UMI，选一列给细胞上色。点图例可以隐藏某一类；
 连续数值的颜色范围取 2%–98% 分位。整数列会自动判断是聚类编号还是计数，判断错了可以用“按分类显示”切换。
 细胞用 `cell_id` 列对应，没有时用 `barcode` 或没有列名的行名列。
+
+**几种分割换着看。** 平台自带的、Cellpose 的、StarDist 的边界可以放进同一个文件，导入时各起一个名字，
+之后在左侧勾选，就能在同一位置切换。每套可以选自己的颜色，画成轮廓、填充（mask）或两者都画，各有透明度。
+只填充时，挨在一起的细胞会连成一片，要看清分界请同时打开轮廓。
+
+**自选颜色。** 点基因或边界旁的圆点，从调色板选，或输入颜色代码（如 `#FF8800`）。点基因名显示或隐藏。
+颜色和显示方式只在这次打开期间有效，不写进文件。
 
 **标记组。** 单个基因太稀疏时，把几个 marker 合成一个颜色，同一位置的 UMI 相加。
 点“新建标记组…”，或在基因框里输入 `小胶质细胞: Csf1r, Cx3cr1, Tmem119`。标记组只在这次打开期间有效，不写进文件。
@@ -144,6 +151,10 @@ isov import raw_data/ -o s.isov --image dapi.tif --cells mask.tif --metadata obs
 
 # 把任意位置画成 PNG
 isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200,3100 --size 80 -o roi.png
+
+# 加入几种软件的分割结果，各起一个名字；再挑一套，指定颜色和画法
+isov add s.isov --cells Cellpose=run1/mask.tif --cells StarDist=run2/mask.tif
+isov render s.isov --genes CD3D --colors '#FF8800' --cells StarDist --cells-style both --cells-color '#FFFF00' -o stardist.png
 ```
 
 让 agent 找出可疑位置，再把同一处交给人判断：
@@ -153,7 +164,7 @@ isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
 ```
 
 还有 `query`（表达记录）、`cells`（轮廓和 metadata）、`genes`（查基因名）、`add`（追加图层）。
-界面另外接受 `--markers`、`--color-by 列名` 和 `--rotate 角度`；`isov render` 暂时不画 metadata 着色，也不旋转。
+界面接受同样的 `--markers`、`--colors`、`--cells`、`--cells-style` 和 `--cells-color`，另有 `--color-by 列名` 和 `--rotate 角度`；`isov render` 暂时不画 metadata 着色，也不旋转。
 
 Windows 的 zip 里带有 `isov.exe`；macOS 的安装镜像里没有 `isov`，需要从源码构建。
 

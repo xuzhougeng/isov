@@ -52,7 +52,8 @@ def screenshot(name, *args):
     for lang in ("zh", "en"):
         shot = work / "shot.ppm"
         subprocess.run(["target/release/isov-viewer", str(demo), *args], check=True, env={**os.environ, "ISOV_LANG": lang, "ISOV_SCREENSHOT": str(shot)}, timeout=60)
-        Image.open(shot).convert("RGB").quantize(192, dither=Image.Dither.NONE).save(here / f"{name}.{lang}.png", optimize=True)
+        # 默认的压缩方法会把面积很小的颜色（基因的点）并成灰色。
+        Image.open(shot).convert("RGB").quantize(256, Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).save(here / f"{name}.{lang}.png", optimize=True)
 
 
 cell_types()

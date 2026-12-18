@@ -28,6 +28,22 @@ pub struct Column {
     pub flipped: bool,
 }
 
+/// 细胞内部填什么颜色。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Paint {
+    /// 这个边界图层的细胞都是同一个颜色。
+    Solid(u32),
+    By(Column),
+}
+
+impl Paint {
+    pub fn layer(self) -> u32 {
+        match self {
+            Self::Solid(layer) | Self::By(Column { layer, .. }) => layer,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Source {
     /// 基因组合的编号，见 [`Tiles::genes`]。
@@ -35,10 +51,10 @@ pub enum Source {
     Density,
     Image(u32),
     Cells(u32),
-    /// 着色的细胞多边形，瓦片划分与 `Cells` 相同。
-    Fill(Column),
+    /// 填色的细胞多边形，瓦片划分与 `Cells` 相同。
+    Fill(Paint),
     /// 全部细胞的中心，只有一块。
-    Dots(Column),
+    Dots(Paint),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -91,6 +107,8 @@ struct Shared {
     file: IsovFile,
     /// 每个边界图层的 metadata 列名。
     columns: Vec<Vec<String>>,
+    /// 每个边界图层导入时的文件名。
+    sources: Vec<Option<String>>,
     gpu: Arc<Gpu>,
     density_full: f32,
     queue: Mutex<Queue>,
@@ -122,7 +140,8 @@ impl Tiles {
     pub fn new(file: IsovFile, gpu: Arc<Gpu>, ctx: &egui::Context) -> Result<Self> {
         let density_full = density_scale(&file)?;
         let columns = file.segmentations.iter().map(|s| file.metadata_names(s)).collect::<Result<_>>()?;
-        let shared = Arc::new(Shared { file, columns, gpu, density_full, queue: Default::default(), wake: Condvar::new() });
+        let sources = file.segmentations.iter().map(|s| file.segmentation_source(s)).collect();
+        let shared = Arc::new(Shared { file, columns, sources, gpu, density_full, queue: Default::default(), wake: Condvar::new() });
         let (send, results) = crossbeam_channel::unbounded();
         let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
         for _ in 0..n {
@@ -144,6 +163,10 @@ impl Tiles {
         })
     }
 
+    pub fn gpu(&self) -> &Gpu {
+        &self.shared.gpu
+    }
+
     pub fn file(&self) -> &IsovFile {
         &self.shared.file
     }
@@ -151,6 +174,11 @@ impl Tiles {
     /// 一个边界图层的 metadata 列名。
     pub fn columns(&self, layer: u32) -> &[String] {
         &self.shared.columns[layer as usize]
+    }
+
+    /// 每个边界图层导入时的文件名。
+    pub fn sources(&self) -> &[Option<String>] {
+        &self.shared.sources
     }
 
     /// 收取已完成的结果。每帧开始时调用一次。
@@ -281,11 +309,12 @@ impl Tiles {
                     _ => None,
                 },
                 cells: match key.source {
-                    Source::Cells(layer) | Source::Fill(Column { layer, .. }) => self.cells.get(&layer).cloned().flatten(),
+                    Source::Cells(layer) => self.cells.get(&layer).cloned().flatten(),
+                    Source::Fill(paint) => self.cells.get(&paint.layer()).cloned().flatten(),
                     _ => None,
                 },
                 coloring: match key.source {
-                    Source::Fill(c) | Source::Dots(c) => self.colorings.get(&c).cloned().flatten(),
+                    Source::Fill(Paint::By(c)) | Source::Dots(Paint::By(c)) => self.colorings.get(&c).cloned().flatten(),
                     _ => None,
                 },
             })
@@ -372,6 +401,11 @@ fn color(shared: &Shared, c: Column) -> Result<Coloring> {
 
 fn load(shared: &Shared, job: &Job) -> Result<Tile> {
     let (file, gpu, k) = (&shared.file, &shared.gpu, job.key);
+    // 每个细胞在色表里的位置。填成同一个颜色时都是 0。
+    let slots = |paint: Paint| match paint {
+        Paint::Solid(_) => Ok(None),
+        Paint::By(_) => job.coloring.as_ref().map(|c| Some(&c.slots)).context("coloring"),
+    };
     Ok(match k.source {
         Source::Genes(_) => {
             let bins = file.set_bins(job.genes.as_ref().context("index")?, k.level, k.x, k.y)?;
@@ -429,14 +463,14 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
                 cells: Some(batch),
             }
         }
-        Source::Fill(_) => {
-            let (seg, coloring) = (job.cells.as_ref().context("segmentation")?, job.coloring.as_ref().context("coloring")?);
+        Source::Fill(paint) => {
+            let (seg, slots) = (job.cells.as_ref().context("segmentation")?, slots(paint)?);
             let batch = seg.cells(k.level, k.x, k.y)?;
             let side = seg.tile_um * (1u64 << k.level) as f64;
             let o = [(k.x as f64 * side) as f32, (k.y as f64 * side) as f32];
             let (mut cut, mut triangles, mut out) = (earcut::Earcut::new(), Vec::<u32>::new(), Vec::new());
             for (i, w) in batch.start.windows(2).enumerate() {
-                let slot = coloring.slots[batch.first_cell as usize + i];
+                let slot = slots.map_or(0, |s| s[batch.first_cell as usize + i]);
                 if slot == MISSING {
                     continue;
                 }
@@ -452,11 +486,12 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
                 cells: None,
             }
         }
-        Source::Dots(c) => {
-            let coloring = job.coloring.as_ref().context("coloring")?;
-            let centers = file.cell_centers(&file.segmentations[c.layer as usize])?;
-            let cells = centers.into_iter().zip(&coloring.slots).filter(|(_, s)| **s != MISSING);
-            let out: Vec<CellVertex> = cells.map(|(at, &s)| CellVertex { at, slot: s as u32 }).collect();
+        Source::Dots(paint) => {
+            let slots = slots(paint)?;
+            let centers = file.cell_centers(&file.segmentations[paint.layer() as usize])?;
+            let cells = centers.into_iter().enumerate().map(|(i, at)| (at, slots.map_or(0, |s| s[i])));
+            let out: Vec<CellVertex> =
+                cells.filter(|(_, s)| *s != MISSING).map(|(at, s)| CellVertex { at, slot: s as u32 }).collect();
             Tile {
                 bytes: 64 + size_of_val(&out[..]),
                 shape: (!out.is_empty()).then(|| gpu.upload_dots(&out)),

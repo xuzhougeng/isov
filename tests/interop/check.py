@@ -166,6 +166,30 @@ one = call("render", data / "stereo_gem.isov", "--genes", "CD3D,TRAC", "-o", png
 both = call("render", data / "stereo_gem.isov", "--markers", "T cell: TRAC, CD3D", "-o", png)["genes"]
 assert both == [{"marker_set": "T cell", "genes": ["CD3D", "TRAC"], "color": one[0]["color"], "umi_in_view": sum(g["umi_in_view"] for g in one)}], both
 
+# 几种软件的分割结果文件同名：各起名字放进同一个文件，分别取用。
+import shutil, tifffile
+from PIL import Image
+f = data / "several.isov"
+shutil.copy(data / "stereo_gem.isov", f)
+alt = data / "alt"; alt.mkdir(exist_ok=True)
+mask = tifffile.imread(data / "mask.tif")
+half = np.where(np.arange(mask.shape[1]) < mask.shape[1] // 2, mask, 0).astype(mask.dtype)
+Image.fromarray(half.astype("u2")).save(alt / "mask.png")
+info = call("add", f, "--cells", f"Cellpose={alt / 'mask.png'}")
+assert {c["name"]: c["source"] for c in info["cells"]} == {"mask": "mask.tif", "Cellpose": "mask.png"}, info["cells"]
+with h5py.File(f) as h:
+    s = h["segmentations/Cellpose"]
+    assert s.attrs["source"] == "mask.png" and set(s["cell_id"].asstr()[:]) == {str(i) for i in np.unique(half) if i}
+# 填充画出来的像素与原来的 mask 一致，颜色是指定的颜色。
+for layer, want in [("Cellpose", half), ("mask", mask)]:
+    r = call("render", f, "--bbox", "0,0,600,600", "--px", mask.shape[0], "--image", "none", "--cells", layer,
+             "--cells-style", "mask", "--cells-color", "#F00", "--mask-opacity", 1, "-o", png)
+    got = (np.asarray(Image.open(png)) == [255, 0, 0]).all(-1)
+    assert r["cells_color"] == "#ff0000" and (got == (want > 0)).mean() > 0.97, (layer, (got == (want > 0)).mean())
+g = call("render", f, "--genes", "CD3D,TRAC", "--colors", "#1030f0", "-o", png)["genes"]
+assert [x["color"] for x in g] == ["#1030f0", one[1]["color"]], g
+print("layers and colors ok")
+
 # 面向 agent 的约定：错误是带稳定错误码的 JSON，退出码可区分。
 def error(*args, code, exit_code):
     p = run(*args, ok=False)
@@ -183,6 +207,10 @@ error("import", data / "xenium", "-o", data / "x.isov", "--image", data / "ssdna
 error("add", data / "xenium.isov", "--metadata", data / "stereo.obs.csv", code="metadata_no_match", exit_code=3)
 error("add", data / "bmk.isov", "--metadata", data / "stereo.obs.csv", code="layer_not_found", exit_code=3)
 error("add", f, "--metadata", data / "stereo.obs.csv", "--metadata-layer", "nope", code="layer_not_found", exit_code=3)
+error("add", f, "--cells", data / "mask.tif", code="duplicate_layer", exit_code=3)
+error("add", f, "--cells", f"A={data / 'mask.tif'}", "--cells", f"A={alt / 'mask.png'}", code="duplicate_layer", exit_code=3)
+error("render", f, "--genes", "CD3D", "--colors", "#f00,#0f0", "-o", png, code="too_many_colors", exit_code=3)
+error("render", f, "--cells-color", "red", "-o", png, code="invalid_arguments", exit_code=2)
 assert not list(data.glob("*.partial")), "失败后留下了临时文件"
 assert call("info", data / "hd")["import_command"][0] == "isov"
 assert call("query", f, "--genes", "EPCAM", "--limit", 5)["truncated"] is True
