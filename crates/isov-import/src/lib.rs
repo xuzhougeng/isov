@@ -20,10 +20,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use rust_hdf5::H5File;
-use isov_core::lang::tr;
-use isov_core::{Affine, Builder, Problem, Progress, IsovFile};
 pub use folders::sample_choices;
+use isov_core::lang::tr;
+use isov_core::{Affine, Builder, IsovFile, Problem, Progress};
+use rust_hdf5::H5File;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -114,11 +114,18 @@ pub struct Layer {
 
 impl Layer {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, name: None, placement: None }
+        Self {
+            path,
+            name: None,
+            placement: None,
+        }
     }
 
     fn name(&self) -> String {
-        self.name.as_deref().map(str::trim).map_or_else(|| stem(&self.path), str::to_owned)
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .map_or_else(|| stem(&self.path), str::to_owned)
     }
 }
 
@@ -185,8 +192,8 @@ pub fn stem(path: &Path) -> String {
     }
     while let Some((head, ext)) = name.rsplit_once('.') {
         let known = [
-            "gz", "gem", "gef", "cellbin", "tissue", "raw", "isov", "h5", "tif", "tiff", "ome", "png", "jpg", "jpeg", "csv",
-            "tsv", "txt", "parquet", "geojson", "json",
+            "gz", "gem", "gef", "cellbin", "tissue", "raw", "isov", "h5", "tif", "tiff", "ome", "png", "jpg", "jpeg",
+            "csv", "tsv", "txt", "parquet", "geojson", "json",
         ];
         if head.is_empty() || !known.contains(&ext.to_lowercase().as_str()) {
             break;
@@ -194,6 +201,22 @@ pub fn stem(path: &Path) -> String {
         name = head.to_owned();
     }
     name
+}
+
+fn space_estimate(bytes: u64) -> String {
+    const KB: f64 = 1_000.0;
+    const MB: f64 = 1_000_000.0;
+    const GB: f64 = 1_000_000_000.0;
+    let bytes = bytes as f64;
+    if bytes >= GB {
+        format!("{:.0} GB", bytes / GB)
+    } else if bytes >= MB {
+        format!("{:.0} MB", bytes / MB)
+    } else if bytes >= KB {
+        format!("{:.0} KB", bytes / KB)
+    } else {
+        format!("{bytes:.0} bytes")
+    }
 }
 
 /// 判断一个文件或文件夹是什么数据。只看文件名和表头，不读取表达数据。
@@ -219,8 +242,16 @@ pub fn detect(path: &Path) -> Result<Detected> {
     };
     let mut hit = if path.is_dir() {
         if path.join("transcripts.zarr.zip").is_file() && path.join("experiment.spatial").is_file() {
-            atera::experiment(path)?;
+            let estimate = atera::review_estimate(path)?;
             let mut d = found(Platform::Atera, path);
+            if let Some(bytes) = estimate {
+                let space = space_estimate(bytes);
+                d.warning = Some(if isov_core::lang::is_chinese() {
+                    format!("逐分子检查至少需要约 {space} 临时空间。")
+                } else {
+                    format!("Molecule review needs at least about {space} of temporary space.")
+                });
+            }
             d.images.extend(exists(path, &["morphology_2d/ch0000_dapi.ome.tif"]));
             d.cells.extend(exists(path, &["cells.zarr.zip"]));
             Some(d)
@@ -231,10 +262,16 @@ pub fn detect(path: &Path) -> Result<Detected> {
                     "缺少 tissue_positions.parquet，无法自动配准图像和边界。补齐后重新导入。",
                     "Missing tissue_positions.parquet. Reimport with this file for automatic image and boundary registration.",
                 ).into());
-                return Ok(Detected { sample: stem(path), ..d });
+                return Ok(Detected {
+                    sample: stem(path),
+                    ..d
+                });
             }
             for root in bin.ancestors().take(3) {
-                for seg in ["segmented_outputs/cell_segmentations.geojson", "segmented_outputs/nucleus_segmentations.geojson"] {
+                for seg in [
+                    "segmented_outputs/cell_segmentations.geojson",
+                    "segmented_outputs/nucleus_segmentations.geojson",
+                ] {
                     let p = root.join(seg);
                     if p.exists() && !d.cells.contains(&p) {
                         d.cells.push(p);
@@ -246,14 +283,27 @@ pub fn detect(path: &Path) -> Result<Detected> {
             Some(found(Platform::SpotMatrix, path))
         } else if let Some(h5) = molecules::find(path) {
             Some(found(Platform::SpotMatrix, &h5))
-        } else if let Some(t) = exists(path, &[
-            "transcripts.parquet", "transcripts.csv.gz", "transcripts.csv", "transcripts.tsv", "transcripts.tsv.gz",
-            "detected_transcripts.csv", "detected_transcripts.parquet",
-        ]).or_else(|| cosmx::transcripts(path)).or_else(|| merfish::regions(path)) {
+        } else if let Some(t) = exists(
+            path,
+            &[
+                "transcripts.parquet",
+                "transcripts.csv.gz",
+                "transcripts.csv",
+                "transcripts.tsv",
+                "transcripts.tsv.gz",
+                "detected_transcripts.csv",
+                "detected_transcripts.parquet",
+            ],
+        )
+        .or_else(|| cosmx::transcripts(path))
+        .or_else(|| merfish::regions(path))
+        {
             Some(found(Platform::Transcripts, &t))
         } else if let Some(matrix) = cosmx::matrix(path) {
             Some(found(Platform::CosmxCells, &matrix))
-        } else if let Some(gef) = exists(path, &["tissue.gef", "raw.gef"]).filter(|_| path.join("cellbin.gef").is_file()) {
+        } else if let Some(gef) =
+            exists(path, &["tissue.gef", "raw.gef"]).filter(|_| path.join("cellbin.gef").is_file())
+        {
             let mut d = found(Platform::StereoGef, &gef);
             d.cells.extend(exists(path, &["cellbin.gef"]));
             d.cells.extend(exists(path, &["adjusted.cellbin.gef"]));
@@ -267,7 +317,10 @@ pub fn detect(path: &Path) -> Result<Detected> {
             bail!(Problem::new(
                 "atera_bundle",
                 tr("请先解压 Atera 外层 ZIP。", "Extract the outer Atera ZIP first."),
-                tr("保留内部 ZIP，选择含 experiment.spatial 的文件夹。", "Keep the inner ZIPs intact and choose the folder with experiment.spatial."),
+                tr(
+                    "保留内部 ZIP，选择含 experiment.spatial 的文件夹。",
+                    "Keep the inner ZIPs intact and choose the folder with experiment.spatial."
+                ),
             ));
         } else if name.ends_with(".gef") {
             match gef::has_expression(path)? {
@@ -283,7 +336,9 @@ pub fn detect(path: &Path) -> Result<Detected> {
                 table::Kind::Unknown(_) => None,
             }
         } else if name.ends_with("matrix.mtx.gz") || name.ends_with("matrix.mtx") {
-            path.parent().filter(|p| mtx::find(p).is_some()).map(|p| found(Platform::SpotMatrix, p))
+            path.parent()
+                .filter(|p| mtx::find(p).is_some())
+                .map(|p| found(Platform::SpotMatrix, p))
         } else {
             None
         }
@@ -303,27 +358,39 @@ pub fn detect(path: &Path) -> Result<Detected> {
             } else if let Some(um) = dbit_pitch(&d.path) {
                 d.assay = Some("DBiT");
                 d.pitch_um = um;
-                d.warning = Some(tr("间距来自 DBiT 目录名，请核对中心距。", "DBiT spacing inferred from the folder name. Verify the center distance.").into());
+                d.warning = Some(
+                    tr(
+                        "间距来自 DBiT 目录名，请核对中心距。",
+                        "DBiT spacing inferred from the folder name. Verify the center distance.",
+                    )
+                    .into(),
+                );
             } else {
                 if exists(&d.path, &["cell_locations.tsv.gz", "cell_locations.tsv"]).is_some() {
                     d.assay = Some("SeekSpace");
                 } else if d.path.join("level_matrix/level_1").is_dir() {
                     d.assay = Some("BMK (level 1)");
                 }
-                d.warning = Some(tr(
-                    "坐标表不含物理单位。默认间距 3.5 μm 适用于百创 S3000，请按实际数据修改。",
-                    "Positions have no units. The default spacing of 3.5 µm is for BMK S3000. Check your platform.",
-                ).into());
+                d.warning = Some(
+                    tr(
+                        "坐标表不含物理单位。默认间距 3.5 μm 适用于百创 S3000，请按实际数据修改。",
+                        "Positions have no units. The default spacing of 3.5 µm is for BMK S3000. Check your platform.",
+                    )
+                    .into(),
+                );
             }
         }
         if d.platform == Platform::CosmxCells {
             d.assay = Some("CosMx");
             d.cosmx_unit_um = Some(cosmx::pixel_size(&d.path, &mut d.warning));
         }
-        if d.platform == Platform::Transcripts && let Some(dir) = d.path.parent() {
+        if d.platform == Platform::Transcripts
+            && let Some(dir) = d.path.parent()
+        {
             let name = lower_name(&d.path);
             if name.starts_with("transcripts.") || name.starts_with("detected_transcripts.") {
-                d.cells.extend(exists(dir, &["cell_boundaries.parquet", "cell_boundaries.csv.gz"]));
+                d.cells
+                    .extend(exists(dir, &["cell_boundaries.parquet", "cell_boundaries.csv.gz"]));
                 if name.starts_with("detected_transcripts.") {
                     d.assay = Some("MERFISH");
                 } else if dir.join("experiment.xenium").is_file() {
@@ -346,7 +413,11 @@ pub fn detect(path: &Path) -> Result<Detected> {
     }
     bail!(Problem::new(
         "unrecognized_input",
-        format!("{}: {}", tr("认不出这是哪种表达数据", "not a recognized expression dataset"), path.display()),
+        format!(
+            "{}: {}",
+            tr("认不出这是哪种表达数据", "not a recognized expression dataset"),
+            path.display()
+        ),
         tr(
             "支持：.gem(.gz)、含 bin1 的 .gef、Visium 输出目录、matrix.mtx + 坐标表、含 gene/x/y 列的 csv 或 parquet",
             "supported: .gem(.gz), .gef with bin1, a Visium output folder, matrix.mtx + positions, csv or parquet with gene/x/y columns",
@@ -358,23 +429,43 @@ pub fn detect(path: &Path) -> Result<Detected> {
 pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     let found = detect(&job.input)?;
     if job.transcript_metadata && !matches!(found.platform, Platform::Transcripts | Platform::Atera) {
-        bail!("{}", tr("逐分子信息需要转录本坐标表或 Atera 数据", "transcript metadata requires a transcript table or Atera data"));
+        bail!(
+            "{}",
+            tr(
+                "逐分子信息需要转录本坐标表或 Atera 数据",
+                "transcript metadata requires a transcript table or Atera data"
+            )
+        );
     }
     if job.output.exists() && !job.overwrite {
         bail!(Problem::new(
             "output_exists",
-            format!("{}: {}", tr("输出文件已存在", "output already exists"), job.output.display()),
+            format!(
+                "{}: {}",
+                tr("输出文件已存在", "output already exists"),
+                job.output.display()
+            ),
             tr("换一个文件名，或允许覆盖", "choose another path or pass --overwrite"),
         ));
     }
-    for path in job.images.iter().chain(&job.cells).map(|l| &l.path).chain(job.metadata.iter().map(|m| &m.path)) {
+    for path in job
+        .images
+        .iter()
+        .chain(&job.cells)
+        .map(|l| &l.path)
+        .chain(job.metadata.iter().map(|m| &m.path))
+    {
         check_exists(path)?;
     }
     let pitch_um = job.pitch_um.unwrap_or(found.pitch_um);
     let unit_um = job.unit_um.or(found.cosmx_unit_um).unwrap_or(1.0);
     for (what, v) in [("pitch_um", pitch_um), ("unit_um", unit_um)] {
         if !(v > 0.0 && v.is_finite()) {
-            bail!(Problem::new("invalid_value", format!("{what} = {v}"), tr("必须是正数", "must be a positive number")));
+            bail!(Problem::new(
+                "invalid_value",
+                format!("{what} = {v}"),
+                tr("必须是正数", "must be a positive number")
+            ));
         }
     }
     check_names(&job.images, &[])?;
@@ -394,7 +485,14 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
         notes.extend(found.warning);
     }
     let pixel = match found.platform {
-        Platform::Atera => Some(atera::import(&found.path, &partial.0, &sample, job.transcript_metadata, progress, &mut notes)?),
+        Platform::Atera => Some(atera::import(
+            &found.path,
+            &partial.0,
+            &sample,
+            job.transcript_metadata,
+            progress,
+            &mut notes,
+        )?),
         Platform::StereoGem => table::import_gem(&found.path, &partial.0, &sample, progress, &mut notes)?,
         Platform::StereoGef => gef::import(&found.path, &partial.0, &sample, progress)?,
         Platform::VisiumHd => visium_hd::import(&found.path, &partial.0, &sample, progress)?,
@@ -404,7 +502,15 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
         Platform::SpotMatrix => mtx::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut notes)?,
         Platform::CosmxCells => cosmx::import_cells(&found.path, &partial.0, &sample, unit_um, progress, &mut notes)?,
         Platform::Transcripts => {
-            table::import_transcripts(&found.path, &partial.0, &sample, unit_um, job.transcript_metadata, progress, &mut notes)?;
+            table::import_transcripts(
+                &found.path,
+                &partial.0,
+                &sample,
+                unit_um,
+                job.transcript_metadata,
+                progress,
+                &mut notes,
+            )?;
             let pixel = if found.cosmx_unit_um.is_some() {
                 Some(unit_um)
             } else {
@@ -417,7 +523,15 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     if let Some(p) = pixel {
         isov_core::set_pixel_transform(&file, p)?;
     }
-    add_to(&file, pixel, &job.images, &job.cells, &job.metadata, progress, &mut notes)?;
+    add_to(
+        &file,
+        pixel,
+        &job.images,
+        &job.cells,
+        &job.metadata,
+        progress,
+        &mut notes,
+    )?;
     file.close()?;
     std::fs::rename(&partial.0, &job.output)
         .with_context(|| format!("{} {}", tr("无法写入", "cannot write"), job.output.display()))?;
@@ -437,8 +551,19 @@ fn xenium_pixel_size(path: &Path) -> Option<f64> {
 }
 
 /// 给已有的 iSOV 文件追加图像、细胞边界或细胞 metadata。在副本上操作，成功后替换，原文件不会损坏。
-pub fn add_layers(path: &Path, images: &[Layer], cells: &[Layer], metadata: &[Metadata], progress: &Progress) -> Result<Notes> {
-    for path in images.iter().chain(cells).map(|l| &l.path).chain(metadata.iter().map(|m| &m.path)) {
+pub fn add_layers(
+    path: &Path,
+    images: &[Layer],
+    cells: &[Layer],
+    metadata: &[Metadata],
+    progress: &Progress,
+) -> Result<Notes> {
+    for path in images
+        .iter()
+        .chain(cells)
+        .map(|l| &l.path)
+        .chain(metadata.iter().map(|m| &m.path))
+    {
         check_exists(path)?;
     }
     let old = IsovFile::open(path)?;
@@ -479,7 +604,10 @@ fn check_names(layers: &[Layer], existing: &[String]) -> Result<()> {
             bail!(Problem::new(
                 "invalid_layer_name",
                 format!("{}: {name:?}", tr("图层名称无效", "invalid layer name")),
-                tr("名称不能为空，也不能含有斜杠", "the name must not be empty or contain a slash"),
+                tr(
+                    "名称不能为空，也不能含有斜杠",
+                    "the name must not be empty or contain a slash"
+                ),
             ));
         }
         let mut names = vec![name.clone()];
@@ -489,8 +617,14 @@ fn check_names(layers: &[Layer], existing: &[String]) -> Result<()> {
         if let Some(name) = names.into_iter().find(|n| !taken.insert(n.clone())) {
             bail!(Problem::new(
                 "duplicate_layer",
-                format!("{}: {name}", tr("已经有同名图层", "a layer with this name already exists")),
-                tr("换一个名称，例如分割软件的名字", "give it another name, such as the segmentation program; on the command line: --cells Cellpose=mask.tif"),
+                format!(
+                    "{}: {name}",
+                    tr("已经有同名图层", "a layer with this name already exists")
+                ),
+                tr(
+                    "换一个名称，例如分割软件的名字",
+                    "give it another name, such as the segmentation program; on the command line: --cells Cellpose=mask.tif"
+                ),
             ));
         }
     }
@@ -515,20 +649,29 @@ fn add_to(
     notes: &mut Notes,
 ) -> Result<()> {
     let place = |layer: &Layer| -> Option<Affine> {
-        layer.placement.map(|p| Affine::scale_offset(p.um_per_px, p.offset_um)).or(pixel)
+        layer
+            .placement
+            .map(|p| Affine::scale_offset(p.um_per_px, p.offset_um))
+            .or(pixel)
     };
     let need = |layer: &Layer| {
         place(layer).ok_or_else(|| {
             Problem::new(
                 "missing_pixel_size",
-                format!("{}: {}", tr("不知道像素大小", "unknown pixel size"), layer.path.display()),
+                format!(
+                    "{}: {}",
+                    tr("不知道像素大小", "unknown pixel size"),
+                    layer.path.display()
+                ),
                 tr("请填写每像素多少微米", "pass the pixel size, e.g. --um-per-px 0.2125"),
             )
         })
     };
     for layer in images {
         let mut transform = need(layer)?;
-        if layer.placement.is_none() && let Some(scale) = folders::visium_scale(&layer.path) {
+        if layer.placement.is_none()
+            && let Some(scale) = folders::visium_scale(&layer.path)
+        {
             // 缩略图像素先映射回全分辨率图像，保留 HD 的旋转和平移。边界仍在全分辨率坐标系。
             for i in [0, 1, 3, 4] {
                 transform.0[i] /= scale;
@@ -547,8 +690,7 @@ fn add_to(
         }
         let placement = layer.placement.map(|p| Affine::scale_offset(p.um_per_px, p.offset_um));
         if name.ends_with(".parquet")
-            && let Some(parts) = merfish::read(&layer.path, progress)
-                .with_context(context)?
+            && let Some(parts) = merfish::read(&layer.path, progress).with_context(context)?
         {
             let mut names = Vec::new();
             for (z, out) in parts {
@@ -564,12 +706,19 @@ fn add_to(
         progress.report(tr("读取细胞边界", "Reading cell boundaries"), 0.0)?;
         if name.ends_with(".gef") {
             gef::import_cells(&layer.path, &mut out, progress)
-        } else if [".geojson", ".json"].iter().any(|e| name.strip_suffix(".gz").unwrap_or(&name).ends_with(e)) {
-            need(layer).map_err(Into::into).and_then(|t| polygons::import_geojson(&layer.path, t, &mut out, progress))
+        } else if [".geojson", ".json"]
+            .iter()
+            .any(|e| name.strip_suffix(".gz").unwrap_or(&name).ends_with(e))
+        {
+            need(layer)
+                .map_err(Into::into)
+                .and_then(|t| polygons::import_geojson(&layer.path, t, &mut out, progress))
         } else if table::is_table(&name) {
             table::import_vertices(&layer.path, placement, pixel, &mut out, progress).map(|local| fov_local = local)
         } else {
-            need(layer).map_err(Into::into).and_then(|t| mask::import(&layer.path, t, &mut out, progress))
+            need(layer)
+                .map_err(Into::into)
+                .and_then(|t| mask::import(&layer.path, t, &mut out, progress))
         }
         .with_context(context)?;
         write_cells(file, layer, &layer.name(), out, notes)?;
@@ -587,7 +736,11 @@ fn add_to(
         false => Vec::new(),
     };
     for m in metadata {
-        let layer = m.layer.clone().or_else(|| cells.last().map(Layer::name)).or_else(|| known.first().cloned());
+        let layer = m
+            .layer
+            .clone()
+            .or_else(|| cells.last().map(Layer::name))
+            .or_else(|| known.first().cloned());
         if let Some(names) = layer.as_ref().and_then(|l| planes.get(l)) {
             for name in names {
                 metadata::import(file, &m.path, name, progress, notes).with_context(|| m.path.display().to_string())?;
@@ -597,10 +750,21 @@ fn add_to(
         let Some(layer) = layer.filter(|l| known.contains(l)) else {
             bail!(Problem::new(
                 "layer_not_found",
-                tr("没有可以对应 metadata 的细胞边界", "there is no cell boundary layer for the metadata"),
+                tr(
+                    "没有可以对应 metadata 的细胞边界",
+                    "there is no cell boundary layer for the metadata"
+                ),
                 match known.is_empty() {
-                    true => tr("metadata 按细胞编号对应，请同时添加细胞边界", "metadata is matched by cell id; add cell boundaries too").to_owned(),
-                    false => format!("{} {}", tr("已有的边界图层：", "available boundary layers:"), known.join(", ")),
+                    true => tr(
+                        "metadata 按细胞编号对应，请同时添加细胞边界",
+                        "metadata is matched by cell id; add cell boundaries too"
+                    )
+                    .to_owned(),
+                    false => format!(
+                        "{} {}",
+                        tr("已有的边界图层：", "available boundary layers:"),
+                        known.join(", ")
+                    ),
                 },
             ))
         };
@@ -609,11 +773,22 @@ fn add_to(
     Ok(())
 }
 
-fn write_cells(file: &H5File, layer: &Layer, name: &str, out: isov_core::SegmentationWriter, notes: &mut Notes) -> Result<()> {
+fn write_cells(
+    file: &H5File,
+    layer: &Layer,
+    name: &str,
+    out: isov_core::SegmentationWriter,
+    notes: &mut Notes,
+) -> Result<()> {
     if out.skipped() > 0 {
-        notes.push(format!("{name}: {} {}", tr("跳过了无效的细胞轮廓，数量", "invalid cell outlines skipped:"), out.skipped()));
+        notes.push(format!(
+            "{name}: {} {}",
+            tr("跳过了无效的细胞轮廓，数量", "invalid cell outlines skipped:"),
+            out.skipped()
+        ));
     }
-    out.write(file, name).with_context(|| layer.path.display().to_string())?;
+    out.write(file, name)
+        .with_context(|| layer.path.display().to_string())?;
     let source = layer.path.file_name().unwrap_or_default().to_string_lossy();
     isov_core::set_segmentation_source(file, name, &source)?;
     Ok(())

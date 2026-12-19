@@ -128,6 +128,7 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 `is_gene` 为真且 QV ≥ 20 的分子，包括未分配给细胞的分子。DAPI 像素大小取自 `experiment.spatial`。
 同一份轮廓文件会生成 `cells` 和 `cells_nuclei` 两层。勾选逐分子检查时，以网格名和过滤前从零开始的行号
 生成转录本编号。数十亿条记录的样本启用此选项可能需要数百 GB 临时空间。
+如果 Atera 元数据提供高质量转录本数，导入框会在开始前给出保守的临时空间估算。
 
 ```sh
 isov import OUTS -o sample.isov --cells OUTS/cells.zarr.zip --image OUTS/morphology_2d/ch0000_dapi.ome.tif --transcript-metadata
@@ -156,6 +157,10 @@ isov-viewer sample.isov --cells cells --overlay cells_nuclei --transcript-color 
 **逐分子检查。** 将每行一个分子的 CSV、TSV、Parquet 或样本文件夹拖入窗口，勾选“保留转录本 ID 和归属等信息”。
 放大后在“转录本着色”选择列，悬停查看分子编号、基因和各列原值。无需细胞轮廓。该选项需要额外的临时空间和存储空间，
 旧文件需要从原表重新导入才能补全分子信息。
+
+每个转录本瓦片内都有小型空间索引，密集区域悬停时无需扫描整块分子。指针放在细胞上后，点击“聚焦细胞”
+即可把视野移到该细胞。点击“保存视野…”可将中心、视野大小、旋转角度、边界图层、转录本着色和可见基因
+保存为 JSON，方便用相同设置复现检查。
 
 同一张表中可以加入多套 `assignment_方法名` 列。若外部方法单独提供 Parquet 表，可用[合并脚本](scripts/join_assignments.py)
 按唯一的 `transcript_id` 匹配。脚本使用 PyArrow 和磁盘上的临时 SQLite 数据库，方法表另需 `cell_id`。
@@ -191,6 +196,8 @@ isov-viewer review.isov --transcript-color cell_id --compare-assignment assignme
 | 旋转 | 左上角输入角度，按住 `Shift` 拖动，或触控板双指旋转 |
 | 临时隐藏边界和着色 | 按住 `空格` |
 | 查看细胞编号 | 指针移到细胞上 |
+| 聚焦当前细胞 | 点击“聚焦细胞” |
+| 保存可复现视野 | 点击“保存视野…” |
 
 基因名可以用逗号分隔，一次粘贴多个。
 

@@ -25,7 +25,11 @@ impl Camera {
         let (s, c) = (angle.sin().abs(), angle.cos().abs());
         let [w, h] = [c * size[0] + s * size[1], s * size[0] + c * size[1]];
         let scale = (canvas.x as f64 / w).min(canvas.y as f64 / h) * 0.95;
-        Self { center: [0, 1].map(|k| origin[k] + size[k] / 2.0), scale: if scale > 0.0 { scale } else { 1.0 }, angle }
+        Self {
+            center: [0, 1].map(|k| origin[k] + size[k] / 2.0),
+            scale: if scale > 0.0 { scale } else { 1.0 },
+            angle,
+        }
     }
 
     /// 微米坐标系里的方向在屏幕上的方向，长度不变。
@@ -35,7 +39,11 @@ impl Camera {
     }
 
     fn turn_back(self, v: [f64; 2]) -> [f64; 2] {
-        Self { angle: -self.angle, ..self }.turn(v)
+        Self {
+            angle: -self.angle,
+            ..self
+        }
+        .turn(v)
     }
 
     pub fn to_um(self, rect: Rect, p: Pos2) -> [f64; 2] {
@@ -132,7 +140,11 @@ impl Layers {
     /// 一套细胞边界实际画成的颜色。
     pub fn cell_color(&self, layer: u32, file: &IsovFile) -> [u8; 3] {
         self.cell_colors[layer as usize].unwrap_or_else(|| {
-            if self.overlay == Some(layer) { display::PALETTE[2] } else { display::cell_color(self.bright(file)) }
+            if self.overlay == Some(layer) {
+                display::PALETTE[2]
+            } else {
+                display::cell_color(self.bright(file))
+            }
         })
     }
 }
@@ -195,7 +207,16 @@ impl Painter<'_> {
     }
 
     /// 栅格图层（图像、总表达）。`to_um` 把第 0 层的像素映射到微米。
-    fn raster(&mut self, source: Source, to_um: Affine, size: [u32; 2], levels: std::ops::Range<u32>, side: u32, color: [f32; 4], params: [f32; 4]) {
+    fn raster(
+        &mut self,
+        source: Source,
+        to_um: Affine,
+        size: [u32; 2],
+        levels: std::ops::Range<u32>,
+        side: u32,
+        color: [f32; 4],
+        params: [f32; 4],
+    ) {
         let Some(inv) = to_um.inverse() else { return };
         let m = to_um.0;
         let texel = (m[0] * m[4] - m[1] * m[3]).abs().sqrt() * self.scale;
@@ -204,14 +225,26 @@ impl Painter<'_> {
         let v = self.view();
         let corners = [(v[0], v[1]), (v[2], v[1]), (v[0], v[3]), (v[2], v[3])].map(|(x, y)| inv.apply(x, y));
         let step = side as f64 * (1u64 << want) as f64;
-        let Some([x0, y0, x1, y1]) = cover(&corners, step, size) else { return };
+        let Some([x0, y0, x1, y1]) = cover(&corners, step, size) else {
+            return;
+        };
         for (x, y) in near_first(x0, y0, x1, y1) {
-            let key = Key { source, level: want, x, y };
+            let key = Key {
+                source,
+                level: want,
+                x,
+                y,
+            };
             // 还没读到时，用更粗一层里对应的那一小块顶上，画面不会出现空洞。
             let found = match self.tiles.get(key) {
                 Some(t) => Some((t, 0)),
                 None => (1..n_levels - want).find_map(|up| {
-                    let k = Key { source, level: want + up, x: x >> up, y: y >> up };
+                    let k = Key {
+                        source,
+                        level: want + up,
+                        x: x >> up,
+                        y: y >> up,
+                    };
                     self.tiles.peek(k).map(|t| (t, up))
                 }),
             };
@@ -224,7 +257,13 @@ impl Painter<'_> {
             let (ox, oy) = ((x * side) as f64 * unit, (y * side) as f64 * unit);
             let at = |dx: f64, dy: f64| self.px(to_um.apply(ox + dx * unit, oy + dy * unit));
             let (o, ex, ey) = (at(0.0, 0.0), at(w, 0.0), at(0.0, h));
-            let mut u = self.uniform(o, [ex[0] - o[0], ex[1] - o[1]], [ey[0] - o[0], ey[1] - o[1]], color, params);
+            let mut u = self.uniform(
+                o,
+                [ex[0] - o[0], ex[1] - o[1]],
+                [ey[0] - o[0], ey[1] - o[1]],
+                color,
+                params,
+            );
             let f = (1u64 << up) as f64;
             let part = |i: u32, len: f64, total: u32| {
                 let a = ((i % (1 << up)) * side) as f64 / f;
@@ -232,13 +271,22 @@ impl Painter<'_> {
             };
             let (us, vs) = (part(x, w, tile.size[0]), part(y, h, tile.size[1]));
             u.uv = [us[0], vs[0], us[1], vs[1]];
-            self.out.push(Command { shape, uniform: u, lut: None });
+            self.out.push(Command {
+                shape,
+                uniform: u,
+                lut: None,
+            });
         }
     }
 
     fn genes(&mut self, genes: &[u32], color: [u8; 3], level: u32, mark_scale: f32) {
-        let Some((id, set)) = self.tiles.genes(genes) else { return };
-        let (g, size) = (self.tiles.file().geometry, [self.tiles.file().width, self.tiles.file().height]);
+        let Some((id, set)) = self.tiles.genes(genes) else {
+            return;
+        };
+        let (g, size) = (
+            self.tiles.file().geometry,
+            [self.tiles.file().width, self.tiles.file().height],
+        );
         let top = self.tiles.file().top_level();
         let node_units = |l: u32| g.tile_size as f64 * (1u64 << l) as f64;
         let v = self.view();
@@ -246,7 +294,9 @@ impl Painter<'_> {
         let pad = display::mark_um(&g, level);
         let corners = [[v[0] - pad, v[1] - pad], [v[2] + pad, v[3] + pad]]
             .map(|p| [0, 1].map(|k| (p[k] - g.origin_um[k]) / g.unit_um));
-        let Some([x0, y0, x1, y1]) = cover(&corners, node_units(level), size) else { return };
+        let Some([x0, y0, x1, y1]) = cover(&corners, node_units(level), size) else {
+            return;
+        };
         for (x, y) in near_first(x0, y0, x1, y1) {
             if set.records_in(level, x, y) == 0 {
                 continue;
@@ -256,7 +306,14 @@ impl Painter<'_> {
                 Some(t) => Some((t, level)),
                 None => (level + 1..=top).find_map(|l| {
                     let up = l - level;
-                    self.tiles.peek(Key { source, level: l, x: x >> up, y: y >> up }).map(|t| (t, l))
+                    self.tiles
+                        .peek(Key {
+                            source,
+                            level: l,
+                            x: x >> up,
+                            y: y >> up,
+                        })
+                        .map(|t| (t, l))
                 }),
             };
             let Some((tile, l)) = found else { continue };
@@ -273,12 +330,22 @@ impl Painter<'_> {
             let radius = (display::mark_um(&g, l) * self.scale / 2.0).max(least) * mark_scale as f64;
             let round = g.spot_shape != SpotShape::Square || radius <= least * 1.01;
             let params = [radius as f32, display::full_scale(&set, l), round as u32 as f32, 0.0];
-            let mut u = self.uniform(o, self.turn([bin, 0.0]), self.turn([0.0, bin]), rgba(color, 1.0), params);
+            let mut u = self.uniform(
+                o,
+                self.turn([bin, 0.0]),
+                self.turn([0.0, bin]),
+                rgba(color, 1.0),
+                params,
+            );
             // 用粗一层代替时只画这个节点范围内的格子，不与旁边已经读好的重叠。
             let side = g.tile_size as f32 / (1u64 << up) as f32;
             let [cx, cy] = [x, y].map(|v| (v % (1 << up)) as f32 * side);
             u.uv = [cx, cy, cx + side, cy + side];
-            self.out.push(Command { shape, uniform: u, lut: None });
+            self.out.push(Command {
+                shape,
+                uniform: u,
+                lut: None,
+            });
         }
     }
 
@@ -292,7 +359,9 @@ impl Painter<'_> {
         let pad = radius / self.camera.scale;
         let corners = [[v[0] - pad, v[1] - pad], [v[2] + pad, v[3] + pad]]
             .map(|p| [0, 1].map(|k| (p[k] - g.origin_um[k]) / g.unit_um));
-        let Some([x0, y0, x1, y1]) = cover(&corners, g.tile_size as f64, [file.width, file.height]) else { return };
+        let Some([x0, y0, x1, y1]) = cover(&corners, g.tile_size as f64, [file.width, file.height]) else {
+            return;
+        };
         // Never upload an entire slide of individual molecules.
         if self.camera.scale < 4.0 || (x1 - x0) as u64 * (y1 - y0) as u64 > 128 {
             shown.molecules_too_small = true;
@@ -300,15 +369,30 @@ impl Painter<'_> {
         }
         let quality = index.columns[mode.column].eq_ignore_ascii_case("qv");
         let lut = self.tiles.gpu().review_lut(quality).clone();
-        for (x,y) in near_first(x0, y0, x1, y1) {
-            let key = Key { source: Source::Transcripts(mode), level: 0, x, y };
+        for (x, y) in near_first(x0, y0, x1, y1) {
+            let key = Key {
+                source: Source::Transcripts(mode),
+                level: 0,
+                x,
+                y,
+            };
             let Some(tile) = self.tiles.get(key) else { continue };
             let Some(shape) = tile.shape.clone() else { continue };
             shown.molecule_tiles.push(key);
             let origin = [0, 1].map(|i| g.origin_um[i] + [x, y][i] as f64 * side);
             let params = [(radius * self.scale / self.camera.scale) as f32, 0.0, 0.0, 0.0];
-            let uniform = self.uniform(self.px(origin), self.turn([1., 0.]), self.turn([0., 1.]), [1.; 4], params);
-            self.out.push(Command { shape, uniform, lut: Some(lut.clone()) });
+            let uniform = self.uniform(
+                self.px(origin),
+                self.turn([1., 0.]),
+                self.turn([0., 1.]),
+                [1.; 4],
+                params,
+            );
+            self.out.push(Command {
+                shape,
+                uniform,
+                lut: Some(lut.clone()),
+            });
         }
     }
 
@@ -318,44 +402,87 @@ impl Painter<'_> {
         let level = ((400.0 / (seg.tile_um * self.camera.scale)).log2().round().max(0.0) as u32).min(16);
         let v = self.view();
         seg.tile_range(level, 1, v[1], v[3])
-            .flat_map(|y| seg.tile_range(level, 0, v[0], v[2]).map(move |x| (level, x, y, seg.tile_corner(level, x, y))))
+            .flat_map(|y| {
+                seg.tile_range(level, 0, v[0], v[2])
+                    .map(move |x| (level, x, y, seg.tile_corner(level, x, y)))
+            })
             .collect()
     }
 
     /// 细胞轮廓。只填充时不画线，但仍要读取边界，指针才能指到细胞。
     fn cells(&mut self, layer: u32, line: Option<[f32; 4]>, shown: &mut Shown) {
-        let Some(seg) = self.tiles.segmentation(layer) else { return };
+        let Some(seg) = self.tiles.segmentation(layer) else {
+            return;
+        };
         if seg.median_diameter_um * self.camera.scale < display::MIN_CELL_PX {
             shown.cells_too_small |= line.is_some();
             return;
         }
         let half = (0.6 * self.scale / self.camera.scale) as f32;
         for (level, x, y, corner) in self.cell_tiles(&seg) {
-            let key = Key { source: Source::Cells(layer), level, x, y };
+            let key = Key {
+                source: Source::Cells(layer),
+                level,
+                x,
+                y,
+            };
             let Some(tile) = self.tiles.get(key) else { continue };
             let Some(shape) = tile.shape.clone() else { continue };
             shown.cell_tiles.push(key);
             let Some(color) = line else { continue };
-            let u = self.uniform(self.px(corner), self.turn([1.0, 0.0]), self.turn([0.0, 1.0]), color, [half, 0.0, 0.0, 0.0]);
-            self.out.push(Command { shape, uniform: u, lut: None });
+            let u = self.uniform(
+                self.px(corner),
+                self.turn([1.0, 0.0]),
+                self.turn([0.0, 1.0]),
+                color,
+                [half, 0.0, 0.0, 0.0],
+            );
+            self.out.push(Command {
+                shape,
+                uniform: u,
+                lut: None,
+            });
         }
     }
 
     /// 填满细胞内部。细胞太小时每个画成一个圆点，看全片也能看到分布。
     fn fill(&mut self, paint: Paint, lut: &wgpu::BindGroup, color: [f32; 4]) {
-        let Some(seg) = self.tiles.segmentation(paint.layer()) else { return };
+        let Some(seg) = self.tiles.segmentation(paint.layer()) else {
+            return;
+        };
         let size = seg.median_diameter_um * self.camera.scale;
         let ppp = self.scale / self.camera.scale;
         let (tiles, radius) = if size < display::MIN_CELL_PX {
-            (vec![(Source::Dots(paint), 0, 0, 0, [0.0; 2])], (size / 2.0).max(display::MIN_CELL_DOT_PX) * ppp)
+            (
+                vec![(Source::Dots(paint), 0, 0, 0, [0.0; 2])],
+                (size / 2.0).max(display::MIN_CELL_DOT_PX) * ppp,
+            )
         } else {
-            (self.cell_tiles(&seg).into_iter().map(|(l, x, y, o)| (Source::Fill(paint), l, x, y, o)).collect(), 0.0)
+            (
+                self.cell_tiles(&seg)
+                    .into_iter()
+                    .map(|(l, x, y, o)| (Source::Fill(paint), l, x, y, o))
+                    .collect(),
+                0.0,
+            )
         };
         for (source, level, x, y, corner) in tiles {
-            let Some(tile) = self.tiles.get(Key { source, level, x, y }) else { continue };
+            let Some(tile) = self.tiles.get(Key { source, level, x, y }) else {
+                continue;
+            };
             let Some(shape) = tile.shape.clone() else { continue };
-            let u = self.uniform(self.px(corner), self.turn([1.0, 0.0]), self.turn([0.0, 1.0]), color, [radius as f32, 0.0, 0.0, 0.0]);
-            self.out.push(Command { shape, uniform: u, lut: Some(lut.clone()) });
+            let u = self.uniform(
+                self.px(corner),
+                self.turn([1.0, 0.0]),
+                self.turn([0.0, 1.0]),
+                color,
+                [radius as f32, 0.0, 0.0, 0.0],
+            );
+            self.out.push(Command {
+                shape,
+                uniform: u,
+                lut: Some(lut.clone()),
+            });
         }
     }
 }
@@ -384,7 +511,14 @@ fn near_first(x0: u32, y0: u32, x1: u32, y1: u32) -> Vec<(u32, u32)> {
 }
 
 /// 生成一帧的绘制命令。自下而上：染色、总表达、细胞填充、细胞轮廓、基因。
-pub fn paint(camera: Camera, rect: Rect, ppp: f32, layers: &Layers, show_cells: bool, tiles: &mut Tiles) -> (Vec<Command>, Shown) {
+pub fn paint(
+    camera: Camera,
+    rect: Rect,
+    ppp: f32,
+    layers: &Layers,
+    show_cells: bool,
+    tiles: &mut Tiles,
+) -> (Vec<Command>, Shown) {
     let ppp = ppp as f64;
     let mut shown = Shown::default();
     let mut p = Painter {
@@ -416,8 +550,20 @@ pub fn paint(camera: Camera, rect: Rect, ppp: f32, layers: &Layers, show_cells: 
         let n = file.density_levels;
         let to_um = Affine::scale_offset(g.unit_um * (1u64 << base) as f64, g.origin_um);
         let finest = display::density_floor(&g, to_um.0[0], n);
-        let color = if bright { [0.1, 0.2, 0.6, 0.6] } else { [0.45, 0.6, 0.9, 0.7] };
-        p.raster(Source::Density, to_um, size, finest..n, DENSITY_TILE, color, [2.0, 1.0, 0.0, 0.0]);
+        let color = if bright {
+            [0.1, 0.2, 0.6, 0.6]
+        } else {
+            [0.45, 0.6, 0.9, 0.7]
+        };
+        p.raster(
+            Source::Density,
+            to_um,
+            size,
+            finest..n,
+            DENSITY_TILE,
+            color,
+            [2.0, 1.0, 0.0, 0.0],
+        );
     }
     shown.level = display::expression_level(&g, camera.scale, p.tiles.file().top_level());
     if let Some(layer) = layers.cells.filter(|_| show_cells) {
@@ -426,7 +572,9 @@ pub fn paint(camera: Camera, rect: Rect, ppp: f32, layers: &Layers, show_cells: 
         match &layers.colors {
             _ if !filled => {}
             Some(c) => {
-                if p.tiles.coloring(c.column).is_some() && let Some(lut) = &c.lut {
+                if p.tiles.coloring(c.column).is_some()
+                    && let Some(lut) = &c.lut
+                {
                     p.fill(Paint::By(c.column), lut, rgba([255; 3], layers.mask_opacity));
                 }
             }
@@ -436,7 +584,11 @@ pub fn paint(camera: Camera, rect: Rect, ppp: f32, layers: &Layers, show_cells: 
             }
         }
         if layers.contour || filled {
-            p.cells(layer, layers.contour.then(|| rgba(color, layers.contour_opacity)), &mut shown);
+            p.cells(
+                layer,
+                layers.contour.then(|| rgba(color, layers.contour_opacity)),
+                &mut shown,
+            );
         }
     }
     if let Some(layer) = layers.overlay.filter(|_| show_cells && layers.contour) {
@@ -458,16 +610,24 @@ pub fn paint(camera: Camera, rect: Rect, ppp: f32, layers: &Layers, show_cells: 
 pub fn molecule_at(tiles: &mut Tiles, shown: &Shown, um: [f64; 2], radius: f64) -> Option<String> {
     let mut best = radius * radius;
     let mut hit = None;
+    let (file_origin, side) = {
+        let file = tiles.file();
+        (file.geometry.origin_um, file.geometry.tile_size as f64 * file.geometry.unit_um)
+    };
     for &key in &shown.molecule_tiles {
         let Some(tile) = tiles.peek(key) else { continue };
         let Some(t) = &tile.molecules else { continue };
-        for i in 0..t.genes.len() {
+        let origin = [
+            file_origin[0] + key.x as f64 * side,
+            file_origin[1] + key.y as f64 * side,
+        ];
+        t.for_each_nearby(origin, side, um, radius, |i| {
             let d = (t.x[i] - um[0]).powi(2) + (t.y[i] - um[1]).powi(2);
             if d <= best {
                 best = d;
                 hit = Some((tile.clone(), i));
             }
-        }
+        });
     }
     let (tile, i) = hit?;
     let t = tile.molecules.as_ref()?;
@@ -499,7 +659,14 @@ pub fn pick(tiles: &mut Tiles, shown: &Shown, um: [f64; 2]) -> Option<Hover> {
                 && best.as_ref().is_none_or(|b| area < b.0)
             {
                 let Source::Cells(layer) = key.source else { continue };
-                best = Some((area, Hover { layer, cell: batch.first_cell + i as u64, outline: pts.to_vec() }));
+                best = Some((
+                    area,
+                    Hover {
+                        layer,
+                        cell: batch.first_cell + i as u64,
+                        outline: pts.to_vec(),
+                    },
+                ));
             }
         }
     }
@@ -527,7 +694,11 @@ mod tests {
     #[test]
     fn zoom_keeps_the_point_under_the_cursor() {
         let rect = Rect::from_min_size(Pos2::new(200.0, 0.0), Vec2::new(800.0, 600.0));
-        let mut c = Camera { center: [5000.0, 3000.0], scale: 2.0, angle: 0.7 };
+        let mut c = Camera {
+            center: [5000.0, 3000.0],
+            scale: 2.0,
+            angle: 0.7,
+        };
         let at = Pos2::new(333.0, 77.0);
         let before = c.to_um(rect, at);
         c.zoom(rect, at, 3.7, [0.001, 1000.0]);
@@ -540,7 +711,11 @@ mod tests {
     #[test]
     fn rotation_is_clockwise_around_the_cursor() {
         let rect = Rect::from_min_size(Pos2::new(200.0, 0.0), Vec2::new(800.0, 600.0));
-        let mut c = Camera { center: [50.0, 30.0], scale: 2.0, angle: 0.0 };
+        let mut c = Camera {
+            center: [50.0, 30.0],
+            scale: 2.0,
+            angle: 0.0,
+        };
         let quarter = std::f64::consts::FRAC_PI_2;
         // 右边的点顺时针转 90° 后到下面。
         let p = Camera { angle: quarter, ..c }.to_screen(rect, [60.0, 30.0]);
@@ -559,13 +734,25 @@ mod tests {
 
     #[test]
     fn cover_is_clamped_to_the_raster() {
-        assert_eq!(cover(&[[-50.0, 10.0], [1300.0, 600.0]], 512.0, [1200, 1200]), Some([0, 0, 3, 2]));
+        assert_eq!(
+            cover(&[[-50.0, 10.0], [1300.0, 600.0]], 512.0, [1200, 1200]),
+            Some([0, 0, 3, 2])
+        );
         assert_eq!(cover(&[[-50.0, 10.0], [-1.0, 600.0]], 512.0, [1200, 1200]), None);
     }
 
     #[test]
     fn contains_concave() {
-        let u = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [6.0, 10.0], [6.0, 4.0], [4.0, 4.0], [4.0, 10.0], [0.0, 10.0]];
+        let u = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [6.0, 10.0],
+            [6.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 10.0],
+            [0.0, 10.0],
+        ];
         assert!(contains(&u, [2.0, 8.0]).is_some_and(|a| (a - 88.0).abs() < 1e-3));
         assert!(contains(&u, [5.0, 8.0]).is_none());
     }

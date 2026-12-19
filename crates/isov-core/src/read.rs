@@ -287,8 +287,18 @@ impl IsovFile {
         } else {
             Vec::new()
         };
-        let transcripts = groups.iter().any(|g| g == "transcripts")
-            .then(|| crate::transcripts::TranscriptIndex::open(&file, genes.len())).transpose()?;
+        let transcripts = groups
+            .iter()
+            .any(|g| g == "transcripts")
+            .then(|| {
+                crate::transcripts::TranscriptIndex::open(
+                    &file,
+                    genes.len(),
+                    geometry.tile_size as f64 * geometry.unit_um,
+                    geometry.origin_um,
+                )
+            })
+            .transpose()?;
         let capture = if groups.iter().any(|g| g == "capture") {
             let g = root.group("capture")?;
             let num = |k: &str| -> Result<u64> { first(&g.attr(k)?.read_numeric_as::<u64>()?) };
