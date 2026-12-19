@@ -102,7 +102,9 @@ pub struct Layers {
     pub image: Option<u32>,
     pub image_opacity: f32,
     pub image_gain: f32,
-    /// 正在看的那套细胞边界。同时只看一套，换着看。
+    /// 叠加的第二套只画轮廓。填色与拾取始终使用主图层。
+    pub overlay: Option<u32>,
+    pub review: Option<crate::review::Review>,
     pub cells: Option<u32>,
     /// 每套边界各自的颜色；`None` 按背景明暗自动选黑或白。
     pub cell_colors: Vec<Option<[u8; 3]>>,
@@ -129,7 +131,9 @@ impl Layers {
 
     /// 一套细胞边界实际画成的颜色。
     pub fn cell_color(&self, layer: u32, file: &IsovFile) -> [u8; 3] {
-        self.cell_colors[layer as usize].unwrap_or_else(|| display::cell_color(self.bright(file)))
+        self.cell_colors[layer as usize].unwrap_or_else(|| {
+            if self.overlay == Some(layer) { display::PALETTE[2] } else { display::cell_color(self.bright(file)) }
+        })
     }
 }
 
@@ -144,6 +148,8 @@ pub struct Shown {
     pub level: u32,
     pub cells_too_small: bool,
     cell_tiles: Vec<Key>,
+    molecule_tiles: Vec<Key>,
+    pub molecules_too_small: bool,
 }
 
 struct Painter<'a> {
@@ -276,6 +282,36 @@ impl Painter<'_> {
         }
     }
 
+    fn molecules(&mut self, mode: crate::review::Review, mark_scale: f32, shown: &mut Shown) {
+        let file = self.tiles.file();
+        let Some(index) = &file.transcripts else { return };
+        let g = file.geometry;
+        let v = self.view();
+        let side = g.tile_size as f64 * g.unit_um;
+        let radius = 1.45 * mark_scale as f64;
+        let pad = radius / self.camera.scale;
+        let corners = [[v[0] - pad, v[1] - pad], [v[2] + pad, v[3] + pad]]
+            .map(|p| [0, 1].map(|k| (p[k] - g.origin_um[k]) / g.unit_um));
+        let Some([x0, y0, x1, y1]) = cover(&corners, g.tile_size as f64, [file.width, file.height]) else { return };
+        // Never upload an entire slide of individual molecules.
+        if self.camera.scale < 4.0 || (x1 - x0) as u64 * (y1 - y0) as u64 > 128 {
+            shown.molecules_too_small = true;
+            return;
+        }
+        let quality = index.columns[mode.column].eq_ignore_ascii_case("qv");
+        let lut = self.tiles.gpu().review_lut(quality).clone();
+        for (x,y) in near_first(x0, y0, x1, y1) {
+            let key = Key { source: Source::Transcripts(mode), level: 0, x, y };
+            let Some(tile) = self.tiles.get(key) else { continue };
+            let Some(shape) = tile.shape.clone() else { continue };
+            shown.molecule_tiles.push(key);
+            let origin = [0, 1].map(|i| g.origin_um[i] + [x, y][i] as f64 * side);
+            let params = [(radius * self.scale / self.camera.scale) as f32, 0.0, 0.0, 0.0];
+            let uniform = self.uniform(self.px(origin), self.turn([1., 0.]), self.turn([0., 1.]), [1.; 4], params);
+            self.out.push(Command { shape, uniform, lut: Some(lut.clone()) });
+        }
+    }
+
     /// 视野里的细胞瓦片：层级、坐标、左上角（微米）。
     fn cell_tiles(&self, seg: &Segmentation) -> Vec<(u32, u32, u32, [f64; 2])> {
         // 选一个让节点在屏幕上大小适中的层级，瓦片数和每块的细胞数都不会太多。
@@ -290,7 +326,7 @@ impl Painter<'_> {
     fn cells(&mut self, layer: u32, line: Option<[f32; 4]>, shown: &mut Shown) {
         let Some(seg) = self.tiles.segmentation(layer) else { return };
         if seg.median_diameter_um * self.camera.scale < display::MIN_CELL_PX {
-            shown.cells_too_small = line.is_some();
+            shown.cells_too_small |= line.is_some();
             return;
         }
         let half = (0.6 * self.scale / self.camera.scale) as f32;
@@ -403,14 +439,50 @@ pub fn paint(camera: Camera, rect: Rect, ppp: f32, layers: &Layers, show_cells: 
             p.cells(layer, layers.contour.then(|| rgba(color, layers.contour_opacity)), &mut shown);
         }
     }
+    if let Some(layer) = layers.overlay.filter(|_| show_cells && layers.contour) {
+        let color = layers.cell_color(layer, p.tiles.file());
+        let mut outline = Shown::default();
+        p.cells(layer, Some(rgba(color, layers.contour_opacity)), &mut outline);
+        shown.cells_too_small |= outline.cells_too_small;
+    }
+    if let Some(mode) = layers.review {
+        p.molecules(mode, layers.mark_scale, &mut shown);
+    }
     for l in layers.genes.iter().filter(|l| l.visible) {
         p.genes(&l.genes, l.color, shown.level, layers.mark_scale);
     }
     (p.out, shown)
 }
 
+/// Report the nearest original molecule, independently of polygon membership.
+pub fn molecule_at(tiles: &mut Tiles, shown: &Shown, um: [f64; 2], radius: f64) -> Option<String> {
+    let mut best = radius * radius;
+    let mut hit = None;
+    for &key in &shown.molecule_tiles {
+        let Some(tile) = tiles.peek(key) else { continue };
+        let Some(t) = &tile.molecules else { continue };
+        for i in 0..t.genes.len() {
+            let d = (t.x[i] - um[0]).powi(2) + (t.y[i] - um[1]).powi(2);
+            if d <= best {
+                best = d;
+                hit = Some((tile.clone(), i));
+            }
+        }
+    }
+    let (tile, i) = hit?;
+    let t = tile.molecules.as_ref()?;
+    let file = tiles.file();
+    let mut lines = vec![file.genes[t.genes[i] as usize].name.clone()];
+    for (j, name) in file.transcripts.as_ref()?.columns.iter().enumerate() {
+        let value = t.field(i, j);
+        lines.push(format!("{name}   {}", if value.is_empty() { "—" } else { value }));
+    }
+    Some(lines.join("\n"))
+}
+
 /// 指针下的细胞。重叠时取最小的一个。
 pub struct Hover {
+    pub layer: u32,
     pub cell: u64,
     pub outline: Vec<[f32; 2]>,
 }
@@ -426,7 +498,8 @@ pub fn pick(tiles: &mut Tiles, shown: &Shown, um: [f64; 2]) -> Option<Hover> {
             if let Some(area) = contains(pts, p)
                 && best.as_ref().is_none_or(|b| area < b.0)
             {
-                best = Some((area, Hover { cell: batch.first_cell + i as u64, outline: pts.to_vec() }));
+                let Source::Cells(layer) = key.source else { continue };
+                best = Some((area, Hover { layer, cell: batch.first_cell + i as u64, outline: pts.to_vec() }));
             }
         }
     }

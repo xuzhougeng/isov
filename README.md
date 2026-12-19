@@ -129,6 +129,33 @@ one when you import it, then tick a name on the left to switch while staying at 
 can be drawn as a contour, a filled mask, or both, each with its own opacity. Touching cells merge in a plain mask;
 turn on the contour as well to see where they meet.
 
+**Compare two outlines.** Select a primary boundary layer and choose another in **Overlay**.
+The primary layer controls fills, cell metadata and picking. Adjust each outline color separately.
+Hold Space to inspect the tissue without either outline.
+
+**Inspect individual transcripts.** When importing a one-molecule-per-row CSV, TSV or Parquet table,
+enable **Keep transcript IDs and metadata**. Zoom in, select **Transcript coloring**, then hover for
+the molecule ID, gene and original values. This optional index uses extra temporary and output space.
+Reimport the original table to add it to older data. No boundary layer is required.
+
+For a second assignment method, add an `assignment_METHOD` column to the same table. With separate
+Parquet inputs, the optional [join script](scripts/join_assignments.py) uses PyArrow and a temporary
+SQLite database to match unique `transcript_id` values. The method file also needs `cell_id`.
+It can cover a subset of the source. Duplicate or unknown IDs stop the join.
+
+```sh
+python scripts/join_assignments.py transcripts.parquet other.parquet joined.parquet --method Other
+isov import joined.parquet --transcript-metadata -o review.isov
+isov-viewer review.isov --transcript-color cell_id --compare-assignment assignment_Other
+```
+
+Use the literal `UNASSIGNED` for an explicit non-assignment. Empty values mean missing data.
+Map method-specific background labels such as 0 to `UNASSIGNED` only when appropriate.
+By default the comparison shows assignment status. Enable **Shared cell IDs** only after matching
+the two sets of cell identifiers. A difference calls for inspection and does not establish an error.
+Use `--cells First --overlay Second` with named boundary layers to reproduce a view.
+See the [format specification](docs/FORMAT.md#逐分子检查) for supported fields and filtering.
+
 **Hide a gene for a moment.** Click the eye next to a gene or marker set, or click its name, to take it off the view.
 Click again to bring it back with the same color and genes.
 

@@ -10,6 +10,90 @@ fn write(dir: &Path, name: &str, contents: &str) {
 }
 
 #[test]
+fn review_preserves_coincident_molecules_and_assignments_without_polygons() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, "transcripts.csv", "transcript_id,x,y,gene,cell_id,qv,assignment_B,meta_group,z_location\n\
+        001,-0.25,1,A,c1,20,UNASSIGNED,α,3\n\
+        002,300,0,B,c2,35,c3,test,2\n\
+        003,-0.25,1,A,UNASSIGNED,40,,β,4\n\
+        004,-0.25,1,A,c2,19,c3,α,1\n");
+    let mut job = Job::new(d.to_owned(), d.join("test.isov"));
+    run(&job, &Progress::none()).unwrap();
+    assert!(IsovFile::open(&job.output).unwrap().transcripts.is_none());
+    job.overwrite = true;
+    job.transcript_metadata = true;
+    run(&job, &Progress::none()).unwrap();
+    let f = IsovFile::open(&job.output).unwrap();
+    assert_eq!((f.n_records, f.total_count), (2, 3));
+    let t = f.transcripts.unwrap();
+    assert_eq!(t.count(), 3);
+    assert_eq!(t.columns, ["transcript_id", "cell_id", "qv", "assignment_B", "meta_group", "z_location"]);
+    let a = t.tile(0, 0).unwrap().unwrap();
+    assert_eq!(a.x, [-0.25, -0.25]);
+    assert_eq!(a.y, [1., 1.]);
+    assert_eq!(a.genes, [0, 0]);
+    assert_eq!((a.field(0, 0), a.field(1, 0)), ("001", "003"));
+    assert_eq!((a.field(0, 3), a.field(1, 3)), ("UNASSIGNED", ""));
+    assert_eq!((a.field(0, 4), a.field(1, 4)), ("α", "β"));
+    assert_eq!(t.tile(2, 0).unwrap().unwrap().field(0, 0), "002");
+    assert!(t.tile(1, 0).unwrap().is_none());
+}
+
+#[test]
+fn parquet_review_keeps_uint64_ids_and_wide_tables() {
+    use arrow_array::{ArrayRef, Float64Array, RecordBatch, StringArray, UInt64Array};
+    use parquet::arrow::ArrowWriter;
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let id = u64::MAX - 1;
+    let mut fields = vec![
+        ("gene".into(), Arc::new(StringArray::from(vec!["A", "B"])) as ArrayRef),
+        ("x".into(), Arc::new(Float64Array::from(vec![1., 2.])) as ArrayRef),
+        ("y".into(), Arc::new(Float64Array::from(vec![3., 4.])) as ArrayRef),
+        ("transcript_id".into(), Arc::new(UInt64Array::from(vec![id, id + 1])) as ArrayRef),
+    ];
+    for i in 0..16 {
+        fields.push((format!("assignment_{i}"), Arc::new(UInt64Array::from(vec![id + 1, id])) as ArrayRef));
+    }
+    let batch = RecordBatch::try_from_iter(fields).unwrap();
+    let mut writer = ArrowWriter::try_new(fs::File::create(d.join("transcripts.parquet")).unwrap(), batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let mut job = Job::new(d.to_owned(), d.join("test.isov"));
+    job.transcript_metadata = true;
+    run(&job, &Progress::none()).unwrap();
+    let t = IsovFile::open(&job.output).unwrap().transcripts.unwrap();
+    let tile = t.tile(0, 0).unwrap().unwrap();
+    assert_eq!(tile.field(0, 0), id.to_string());
+    assert_eq!(tile.field(1, 0), u64::MAX.to_string());
+    assert_eq!(tile.field(0, 16), u64::MAX.to_string());
+}
+
+#[test]
+fn review_uses_unfiltered_row_numbers_and_rejects_aggregates() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, "transcripts.tsv", "gene\tx\ty\tqv\tcell_id\nA\t1\t2\t19\t7\nA\t1\t2\t21\t8\n");
+    let mut job = Job::new(d.to_owned(), d.join("test.isov"));
+    job.transcript_metadata = true;
+    run(&job, &Progress::none()).unwrap();
+    let check = |job: &Job| {
+        let t = IsovFile::open(&job.output).unwrap().transcripts.unwrap();
+        assert_eq!(t.columns[0], "source_row");
+        assert_eq!(t.tile(0, 0).unwrap().unwrap().field(0, 0), "2");
+    };
+    check(&job);
+    write(d, "transcripts.tsv", "gene\tx\ty\tcount\tcell_id\nA\t1\t2\t3\tc1\n");
+    job.overwrite = true;
+    assert!(run(&job, &Progress::none()).is_err());
+    check(&job);
+    assert!(!d.join("test.isov.partial").exists());
+}
+
+#[test]
 fn cosmx_keeps_negative_tiles_and_fov_local_ids() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

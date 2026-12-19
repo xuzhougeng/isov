@@ -134,6 +134,8 @@ pub struct Job {
     pub pitch_um: Option<f64>,
     /// 转录本或细胞中心表里一个坐标单位等于多少微米。
     pub unit_um: Option<f64>,
+    /// Keep an additional spatial index of unmerged transcript observations.
+    pub transcript_metadata: bool,
     pub images: Vec<Layer>,
     pub cells: Vec<Layer>,
     pub metadata: Vec<Metadata>,
@@ -151,6 +153,7 @@ impl Job {
             sample: None,
             pitch_um: None,
             unit_um: None,
+            transcript_metadata: false,
             images: Vec::new(),
             cells: Vec::new(),
             metadata: Vec::new(),
@@ -231,7 +234,8 @@ pub fn detect(path: &Path) -> Result<Detected> {
         } else if let Some(h5) = molecules::find(path) {
             Some(found(Platform::SpotMatrix, &h5))
         } else if let Some(t) = exists(path, &[
-            "transcripts.parquet", "transcripts.csv.gz", "detected_transcripts.csv", "detected_transcripts.parquet",
+            "transcripts.parquet", "transcripts.csv.gz", "transcripts.csv", "transcripts.tsv", "transcripts.tsv.gz",
+            "detected_transcripts.csv", "detected_transcripts.parquet",
         ]).or_else(|| cosmx::transcripts(path)).or_else(|| merfish::regions(path)) {
             Some(found(Platform::Transcripts, &t))
         } else if let Some(matrix) = cosmx::matrix(path) {
@@ -334,6 +338,9 @@ pub fn detect(path: &Path) -> Result<Detected> {
 /// 完整导入。先写临时文件，全部成功后才改名，所以失败或取消不会留下半个文件。
 pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     let found = detect(&job.input)?;
+    if job.transcript_metadata && found.platform != Platform::Transcripts {
+        bail!("{}", tr("只有转录本坐标表支持逐分子信息", "transcript metadata requires a transcript table"));
+    }
     if job.output.exists() && !job.overwrite {
         bail!(Problem::new(
             "output_exists",
@@ -377,7 +384,7 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
         Platform::SpotMatrix => mtx::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut notes)?,
         Platform::CosmxCells => cosmx::import_cells(&found.path, &partial.0, &sample, unit_um, progress, &mut notes)?,
         Platform::Transcripts => {
-            table::import_transcripts(&found.path, &partial.0, &sample, unit_um, progress, &mut notes)?;
+            table::import_transcripts(&found.path, &partial.0, &sample, unit_um, job.transcript_metadata, progress, &mut notes)?;
             let pixel = if found.cosmx_unit_um.is_some() {
                 Some(unit_um)
             } else {
