@@ -91,6 +91,10 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 
 ## 支持的数据
 
+把**一个样本文件夹**拖进窗口，核对识别出的文件和尺度，再点「开始导入」。如果文件夹中有同一平台的多份样本，先从下拉列表里选一份。默认保存在样本旁边，重名时自动加上 ` (2)` 等编号。
+
+有明确配准信息时，查看器会预选 Stereo-seq 的配准 ssDNA、Xenium 的焦平面核染色图或 Visium 的组织图。已找到的细胞和细胞核边界会列在导入框里，Xenium 和 CosMx 的配套注释优先关联细胞边界。MERFISH 优先使用 `cell_categories.csv`。任何预选的图层都可以移除或改选。
+
 | 平台 | 选择什么 | 需要知道的 |
 |---|---|---|
 | **Stereo-seq** | `.gem`、`.gem.gz`、`.gef` 或包含 `tissue.gef` 和 `cellbin.gef` 的目录 | cellbin GEF 可作为边界导入 |
@@ -99,6 +103,7 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 | **百创 S3000、DBiT、SeekSpace** | MTX、features、barcodes 及 `barcodes_pos.tsv` 或 `cell_locations.tsv`，可用 gzip 压缩 | 百创默认间距 3.5 µm。DBiT 请核对目录名中的间距，SeekSpace 请用 `--pitch-um` 指定实际间距 |
 | **Xenium** | 输出文件夹或转录本表 | 过滤 QV < 20 的转录本。有 `experiment.xenium` 时自动读取原图像素大小 |
 | **CosMx** | 含全局像素坐标的单个 `*tx_file.csv` 或所在目录 | 从配置读取 `ImPixel_nm`，缺失时暂用 0.12028 µm，请核对或用 `--unit-um` 修改。轮廓和 metadata 按视野与细胞编号联合匹配 |
+| **CosMx 细胞矩阵** | 含同前缀 `*exprMat_file.csv` 和 `*metadata_file.csv` 的目录，支持 gzip | 优先使用转录本表。仅有矩阵时，在细胞中心显示各靶标的汇总计数，不提供单分子位置。无归属的 `cell_ID=0` 计数单独报告 |
 | **MERFISH** | 包含 `detected_transcripts.parquet` 或 CSV 的区域目录 | 表达投影到 XY，GeoParquet 边界按 `ZIndex` 分层，metadata 按 `EntityID` 匹配 |
 
 | 图层 | 格式 |

@@ -33,6 +33,8 @@ struct Running {
 
 pub struct Dialog {
     target: Target,
+    samples: Vec<PathBuf>,
+    overwrite: bool,
     sample: String,
     pitch_um: f64,
     unit_um: f64,
@@ -64,6 +66,8 @@ impl Dialog {
     fn with(target: Target) -> Self {
         Self {
             target,
+            samples: Vec::new(),
+            overwrite: false,
             sample: String::new(),
             pitch_um: isov_import::BMK_S3000_PITCH_UM,
             unit_um: 1.0,
@@ -87,6 +91,10 @@ impl Dialog {
         d
     }
 
+    pub fn accepts_input(&self) -> bool {
+        matches!(self.target, Target::New { .. }) && self.running.is_none()
+    }
+
     /// 给已打开的文件追加图层。
     pub fn add(file: PathBuf, layer: Option<String>, names: Vec<String>) -> Self {
         Self::with(Target::Add { file, layer, names })
@@ -104,19 +112,43 @@ impl Dialog {
     }
 
     fn set_input(&mut self, path: PathBuf) {
+        self.samples.clear();
+        self.select_sample(path.clone());
+        if let Target::New { found: Some(Err(problem)), .. } = &self.target
+            && problem.code == "unrecognized_input" && path.is_dir() {
+            self.samples = isov_import::sample_choices(&path);
+            if let [only] = &self.samples[..] {
+                self.select_sample(only.clone());
+                self.samples.clear();
+            }
+        }
+    }
+
+    fn select_sample(&mut self, path: PathBuf) {
         let Target::New { input, found, output } = &mut self.target else { return };
         let hit = isov_import::detect(&path).map_err(|e| {
             e.downcast::<Problem>().unwrap_or_else(|e| Problem::new("failed", format!("{e:#}"), String::new()))
         });
         let mut cells = Vec::new();
+        self.image = None;
+        self.metadata = None;
+        self.metadata_of = 0;
+        self.manual = false;
+        self.overwrite = false;
+        *output = None;
         if let Ok(d) = &hit {
             self.sample = d.sample.clone();
             self.pitch_um = d.pitch_um;
             self.unit_um = d.cosmx_unit_um.unwrap_or(1.0);
+            self.image = d.images.first().cloned();
+            self.metadata = d.metadata.clone();
             cells = d.cells.clone();
             // Visium HD 的矩阵在输出目录深处，结果放在用户选择的位置旁边更好找。
             let dir = path.parent().unwrap_or(Path::new("."));
-            *output = Some(dir.join(format!("{}.isov", d.sample)));
+            let first = dir.join(format!("{}.isov", d.sample));
+            *output = std::iter::once(first)
+                .chain((2..).map(|n| dir.join(format!("{} ({n}).isov", d.sample))))
+                .find(|p| !p.exists());
         }
         (*input, *found, self.error) = (Some(path), Some(hit), None);
         self.cells.clear();
@@ -172,8 +204,8 @@ impl Dialog {
                 job.pitch_um = Some(self.pitch_um);
                 job.unit_um = Some(self.unit_um);
                 job.sample = Some(self.sample.trim().to_owned()).filter(|s| !s.is_empty());
-                // 保存位置由系统对话框选定，覆盖与否已在那里确认。
-                job.overwrite = true;
+                // 只有主动更改保存位置并在系统对话框中确认过的文件才允许覆盖。
+                job.overwrite = self.overwrite;
                 Box::new(move || isov_import::run(&job, &progress))
             }
             Target::Add { file, .. } => {
@@ -215,7 +247,10 @@ impl Dialog {
         let mut outcome = Outcome::Open;
         let frame = egui::Frame::popup(&ctx.style_of(egui::Theme::Light)).inner_margin(20);
         let modal = egui::Modal::new("import".into()).frame(frame).show(ctx, |ui| {
+            ui.set_style(ctx.style_of(egui::Theme::Light));
             ui.set_width(520.0);
+            // 切换样本时按窗口分配空间，避免滚动区受上一帧较短的表单限制而逐帧长高。
+            ui.set_max_height(ctx.content_rect().height());
             ui.heading(match self.target {
                 Target::New { .. } => tr("导入数据", "Import data"),
                 Target::Add { .. } => tr("添加染色图、细胞边界或 metadata", "Add a stain image, cell boundaries or metadata"),
@@ -232,7 +267,8 @@ impl Dialog {
                 }
                 return;
             }
-            self.form(ui);
+            let max_height = (ctx.content_rect().height() - 180.).max(180.);
+            egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| self.form(ui));
             ui.add_space(12.0);
             if let Some((message, hint)) = &self.error {
                 ui.label(RichText::new(message).color(ui.visuals().error_fg_color));
@@ -264,6 +300,7 @@ impl Dialog {
 
     fn form(&mut self, ui: &mut egui::Ui) {
         let mut picked = None;
+        let mut selection = None;
         egui::Grid::new("import").num_columns(2).spacing([12.0, 10.0]).min_col_width(84.0).show(ui, |ui| {
             if let Target::New { input, found, output } = &mut self.target {
                 ui.label(tr("表达数据", "Expression"));
@@ -277,20 +314,39 @@ impl Dialog {
                         }
                     });
                     if let Some(p) = input {
-                        ui.add(egui::Label::new(p.display().to_string()).truncate());
+                        ui.add(egui::Label::new(p.display().to_string()).truncate()).on_hover_text(p.display().to_string());
                     } else {
                         ui.weak(tr(
                             "可选择 GEM、GEF、CSV、Parquet 文件或平台输出目录。",
                             "Choose a GEM, GEF, CSV, Parquet file or a platform output folder.",
                         ));
                     }
+                    let selected = self.samples.iter().find(|p| Some(*p) == input.as_ref());
+                    if !self.samples.is_empty() {
+                        let prompt = tr("请选择一个样本", "Select a sample");
+                        let label = selected.and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or(prompt);
+                        ui.label(format!("{} {}", self.samples.len(), tr("个可导入样本", "available samples")));
+                        egui::ComboBox::from_id_salt("sample_folder")
+                            .selected_text(label)
+                            .width(300.0)
+                            .show_ui(ui, |ui| {
+                                for p in &self.samples {
+                                    let name = p.file_name().unwrap_or_default().to_string_lossy();
+                                    let item = ui.selectable_label(Some(p) == selected, name.as_ref());
+                                    if item.on_hover_text(p.display().to_string()).clicked() {
+                                        selection = Some(p.clone());
+                                    }
+                                }
+                            });
+                    }
                     match found {
                         Some(Ok(d)) => {
-                            ui.label(format!("{} {}", tr("识别为", "Recognized as"), d.platform.label().replace('µ', "μ")));
+                            ui.label(format!("{} {}", tr("识别为", "Recognized as"), d.label().replace('µ', "μ")));
                             if let Some(note) = &d.warning {
                                 ui.label(note.replace('µ', "μ"));
                             }
                         }
+                        Some(Err(_)) if !self.samples.is_empty() && selected.is_none() => {}
                         Some(Err(p)) => {
                             ui.label(RichText::new(&p.message).color(ui.visuals().error_fg_color));
                             ui.label(&p.hint);
@@ -311,7 +367,7 @@ impl Dialog {
                         });
                         ui.end_row();
                     }
-                    if d.platform == isov_import::Platform::Transcripts {
+                    if matches!(d.platform, isov_import::Platform::Transcripts | isov_import::Platform::CosmxCells) {
                         ui.label(tr("坐标单位", "Coordinate unit"));
                         ui.add(egui::DragValue::new(&mut self.unit_um).range(0.00001..=1000.0).speed(0.0001).max_decimals(6).suffix(" μm"));
                         ui.end_row();
@@ -321,11 +377,13 @@ impl Dialog {
                         if ui.button(tr("更改…", "Change…")).clicked() {
                             let name = format!("{}.isov", self.sample.trim());
                             if let Some(p) = rfd::FileDialog::new().set_file_name(name).save_file() {
+                                self.overwrite = p.is_file();
                                 *output = Some(p);
                             }
                         }
                         if let Some(p) = output {
-                            ui.add(egui::Label::new(p.display().to_string()).truncate());
+                            let file = p.file_name().unwrap_or_default().to_string_lossy();
+                            ui.add(egui::Label::new(file.as_ref()).truncate()).on_hover_text(p.display().to_string());
                         }
                     });
                     ui.end_row();
@@ -338,7 +396,7 @@ impl Dialog {
                 choose(ui, tr("细胞 metadata", "Cell metadata"), TABLES, &mut self.metadata);
                 if self.metadata.is_some() {
                     ui.label("");
-                    ui.weak(tr("每行一个细胞，用 cell_id 列对应细胞边界", "One row per cell; the cell_id column matches the boundaries"));
+                    ui.weak(tr("每行一个细胞，按细胞编号匹配边界", "One row per cell, matched by cell identifier"));
                     ui.end_row();
                     if self.cells.len() > 1 {
                         self.metadata_of = self.metadata_of.min(self.cells.len() - 1);
@@ -371,6 +429,8 @@ impl Dialog {
         });
         if let Some(p) = picked {
             self.set_input(p);
+        } else if let Some(p) = selection {
+            self.select_sample(p);
         }
     }
 
@@ -393,6 +453,12 @@ impl Dialog {
             }
             if let Some(i) = remove {
                 self.cells.remove(i);
+                if self.metadata_of == i {
+                    self.metadata = None;
+                    self.metadata_of = 0;
+                } else if self.metadata_of > i {
+                    self.metadata_of -= 1;
+                }
             }
             ui.horizontal(|ui| {
                 let text = if self.cells.is_empty() { tr("选择…", "Choose…") } else { tr("再加一套…", "Add another…") };

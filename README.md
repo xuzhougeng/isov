@@ -92,6 +92,10 @@ Then drop `demo-data/stereo.gem.gz` into the window, and choose `ssdna.tif` as t
 
 ## Supported data
 
+Drop **one sample folder** into the viewer, check the detected files and scale, then choose **Import**. For a collection of samples from the same platform, select one sample from the list. The default output sits beside the sample and gets a suffix such as ` (2)` if the name is taken.
+
+The viewer preselects registered Stereo-seq ssDNA, Xenium focus images and Visium tissue images when the required registration is available. Review the proposed cell and nucleus boundaries, and remove or replace any optional layer. Matching Xenium and CosMx annotations target the cell boundaries. MERFISH prefers `cell_categories.csv`.
+
 | Platform | What to choose | Good to know |
 |---|---|---|
 | **Stereo-seq** | `.gem`, `.gem.gz`, `.gef` or a folder with `tissue.gef` and `cellbin.gef` | A cellbin GEF supplies cell boundaries |
@@ -100,6 +104,7 @@ Then drop `demo-data/stereo.gem.gz` into the window, and choose `ssdna.tif` as t
 | **BMK S3000, DBiT, SeekSpace** | MTX, features, barcodes and `barcodes_pos.tsv` or `cell_locations.tsv`, optionally gzipped | BMK defaults to 3.5 µm. Check DBiT folder hints and set the actual spacing for SeekSpace with `--pitch-um` |
 | **Xenium** | Output folder or transcript table | QV < 20 is excluded. Full-resolution image scale comes from `experiment.xenium` when available |
 | **CosMx** | A single `*tx_file.csv` with global pixel coordinates | Uses `ImPixel_nm` in the run configuration. Verify the 0.12028 µm fallback or override it with `--unit-um`. Polygons and metadata use the FOV and cell ID together |
+| **CosMx cell matrix** | Folder with matching `*exprMat_file.csv` and `*metadata_file.csv`, optionally gzipped | Transcript tables take priority. Matrix-only input shows aggregate target counts at cell centers. Individual molecule locations are unavailable. Unassigned counts with `cell_ID=0` are reported separately |
 | **MERFISH** | Region folder with `detected_transcripts.parquet` or CSV | Expression is projected onto XY. GeoParquet boundaries become separate layers per `ZIndex`. Add metadata by `EntityID` |
 
 | Layer | Formats |

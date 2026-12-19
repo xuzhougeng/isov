@@ -21,7 +21,7 @@ pub struct Files {
     matrix: PathBuf,
     barcodes: PathBuf,
     features: PathBuf,
-    positions: PathBuf,
+    pub positions: PathBuf,
     pub visium: bool,
 }
 

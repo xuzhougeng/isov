@@ -146,7 +146,7 @@ struct ImportArgs {
     /// Center-to-center spot distance. Matrix folders only; positions there carry no unit
     #[arg(long, value_name = "UM")]
     pitch_um: Option<f64>,
-    /// Micrometers per transcript coordinate unit. Overrides the detected CosMx pixel size
+    /// Micrometers per transcript or cell center coordinate unit. Overrides the detected CosMx pixel size
     #[arg(long, value_name = "UM")]
     unit_um: Option<f64>,
     /// Replace the output if it exists
@@ -323,14 +323,22 @@ fn info(path: &Path) -> Result<Value> {
     if let Some(unit) = d.cosmx_unit_um {
         argv.extend(["--unit-um".into(), unit.to_string()]);
     }
+    for image in &d.images {
+        argv.extend(["--image".into(), image.display().to_string()]);
+    }
     for c in &d.cells {
         argv.extend(["--cells".into(), c.display().to_string()]);
+    }
+    if let (Some(meta), Some(first)) = (&d.metadata, d.cells.first()) {
+        argv.extend(["--metadata".into(), meta.display().to_string(), "--metadata-layer".into(), isov_import::stem(first)]);
     }
     let mut v = json!({
         "kind": "raw",
         "platform": d.platform.id(),
-        "description": d.platform.label(),
+        "description": d.label(),
         "expression": d.path,
+        "images_found": d.images,
+        "metadata_found": d.metadata,
         "cells_found": d.cells,
         "import_command": argv,
     });
