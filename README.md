@@ -20,7 +20,7 @@ Hundreds of millions of records, open in milliseconds on a laptop.
 
 <img src="docs/images/zoom.webp" width="760" alt="Zooming from a wide field into a T cell that has no outline">
 
-<sub>Pink: T cell markers CD3D + CD3E + TRAC. Green: EPCAM. White: cell outlines. The zoom stops at a T cell that has no outline.<br>Every image on this page is real output of the software, drawn from simulated data.</sub>
+<sub>Pink: T cell markers CD3D + CD3E + TRAC. Green: EPCAM. White: cell outlines. The zoom stops at a T cell that has no outline.<br>This animation uses simulated data. Try the <a href="examples/atera">real Atera breast cancer example</a> below.</sub>
 
 </div>
 
@@ -103,6 +103,7 @@ The viewer preselects registered Stereo-seq ssDNA, Xenium focus images and Visiu
 | **Visium** | A folder with `filtered_feature_bc_matrix` or `raw_feature_bc_matrix` (MTX) and `spatial` | Assumes 100 µm spacing and 55 µm diameter. A single targeted Gene Expression library can also load from `molecule_info.h5` and `spatial/tissue_positions.csv` |
 | **BMK S3000, DBiT, SeekSpace** | MTX, features, barcodes and `barcodes_pos.tsv` or `cell_locations.tsv`, optionally gzipped | BMK defaults to 3.5 µm. Check DBiT folder hints and set the actual spacing for SeekSpace with `--pitch-um` |
 | **Xenium** | Output folder or transcript table | QV < 20 is excluded. Full-resolution image scale comes from `experiment.xenium` when available |
+| **Atera** | Atera Onboard Analysis 1.1.1 folder with `experiment.spatial` and `transcripts.zarr.zip` | Unpack only the outer ZIP. The viewer preselects `cells.zarr.zip` and the 2D DAPI image when present |
 | **CosMx** | A single `*tx_file.csv` with global pixel coordinates | Uses `ImPixel_nm` in the run configuration. Verify the 0.12028 µm fallback or override it with `--unit-um`. Polygons and metadata use the FOV and cell ID together |
 | **CosMx cell matrix** | Folder with matching `*exprMat_file.csv` and `*metadata_file.csv`, optionally gzipped | Transcript tables take priority. Matrix-only input shows aggregate target counts at cell centers. Individual molecule locations are unavailable. Unassigned counts with `cell_ID=0` are reported separately |
 | **MERFISH** | Region folder with `detected_transcripts.parquet` or CSV | Expression is projected onto XY. GeoParquet boundaries become separate layers per `ZIndex`. Add metadata by `EntityID` |
@@ -114,6 +115,31 @@ The viewer preselects registered Stereo-seq ssDNA, Xenium focus images and Visiu
 | Cell metadata | csv, tsv (optionally gzipped) or parquet, one row per cell. `adata.obs.to_csv("obs.csv")` from scanpy works directly |
 
 Run `isov info PATH` for the suggested import command and any scale warnings. For MERFISH, add boundaries and metadata together to label every plane. For an existing file, specify a plane with `--metadata-layer "Cells Z3"` if the boundary set was named `Cells`.
+
+### Atera WTA
+
+Try the [1.3 MB sample folder](examples/atera) with a build from this branch. Drop
+`examples/atera/Atera-Breast-FF` into the viewer and enable **Keep transcript IDs and metadata**.
+Select `cell_id` for transcript coloring and `cells_nuclei` as the overlay.
+
+<img src="examples/atera/cell_id.png" width="760" alt="Atera breast cancer crop with transcripts colored by cell assignment and both cell and nucleus outlines">
+
+<sub>10x Genomics, <a href="https://www.10xgenomics.com/datasets/atera-wta-ff-human-breast-cancer">Atera WTA fresh-frozen human breast cancer</a>. Cropped and rendered in iSOV under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</sub>
+
+Drop the extracted sample folder into the viewer. The native reader streams Zarr v2 chunks from the
+original v6 archives. It keeps gene molecules (`is_gene`) with QV ≥ 20, including unassigned molecules.
+The DAPI pixel size comes from `experiment.spatial`. One boundary archive produces two layers,
+`cells` and `cells_nuclei`. The optional molecule index uses grid and zero-based source row as the
+transcript ID. On billion-row samples the index can require hundreds of GB of temporary space.
+
+```sh
+isov import OUTS -o sample.isov --cells OUTS/cells.zarr.zip --image OUTS/morphology_2d/ch0000_dapi.ome.tif --transcript-metadata
+isov-viewer sample.isov --cells cells --overlay cells_nuclei --transcript-color cell_id
+```
+
+Validation covers small grids of the [10x fresh-frozen breast cancer dataset](https://www.10xgenomics.com/datasets/atera-wta-ff-human-breast-cancer).
+Whole-slide import remains unverified. To check one grid against the source codewords, run
+`python tests/interop/check_atera.py OUTS --grid 5,3` with NumPy, imagecodecs, h5py and `isov` on PATH.
 
 ## What you can do
 

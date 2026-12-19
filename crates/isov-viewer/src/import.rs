@@ -12,7 +12,7 @@ use isov_import::{Detected, Job, Layer, Metadata, Notes, Placement};
 
 const IMAGES: &[&str] = &["tif", "tiff", "png", "jpg", "jpeg"];
 const TABLES: &[&str] = &["csv", "tsv", "txt", "gz", "parquet"];
-const CELLS: &[&str] = &["tif", "tiff", "png", "geojson", "json", "gef", "csv", "parquet", "gz"];
+const CELLS: &[&str] = &["tif", "tiff", "png", "geojson", "json", "gef", "csv", "parquet", "gz", "zip"];
 
 enum Target {
     New { input: Option<PathBuf>, found: Option<Result<Detected, Problem>>, output: Option<PathBuf> },
@@ -376,11 +376,17 @@ impl Dialog {
                         ui.add(egui::DragValue::new(&mut self.unit_um).range(0.00001..=1000.0).speed(0.0001).max_decimals(6).suffix(" μm"));
                         ui.end_row();
                     }
-                    if d.platform == isov_import::Platform::Transcripts {
+                    if matches!(d.platform, isov_import::Platform::Transcripts | isov_import::Platform::Atera) {
                         ui.label(tr("逐分子检查", "Molecule review"));
+                        let hint = if d.platform == isov_import::Platform::Atera {
+                            tr("编号由网格和原始行号生成。全片逐分子索引可能需要数百 GB 临时空间。",
+                                "IDs use grid and source row. Whole-slide indexing may need hundreds of GB of temporary space.")
+                        } else {
+                            tr("每行一个分子，额外占用磁盘。支持 cell_id、assignment_* 和 meta_* 列。",
+                                "One molecule per row. Uses extra disk space. Supports cell_id, assignment_* and meta_* columns.")
+                        };
                         ui.checkbox(&mut self.transcript_metadata, tr("保留转录本 ID 和归属等信息", "Keep transcript IDs and metadata"))
-                            .on_hover_text(tr("每行一个分子，额外占用磁盘。支持 cell_id、assignment_* 和 meta_* 列。",
-                                "One molecule per row. Uses extra disk space. Supports cell_id, assignment_* and meta_* columns."));
+                            .on_hover_text(hint);
                         ui.end_row();
                     }
                     ui.label(tr("保存到", "Save as"));
@@ -461,6 +467,9 @@ impl Dialog {
                     let file = path.file_name().unwrap_or_default().to_string_lossy();
                     ui.add(egui::Label::new(RichText::new(file).weak()).truncate()).on_hover_text(path.display().to_string());
                 });
+                if path.ends_with("cells.zarr.zip") {
+                    ui.weak(tr("同时导入细胞和细胞核轮廓", "Includes cell and nucleus outlines"));
+                }
             }
             if let Some(i) = remove {
                 self.cells.remove(i);

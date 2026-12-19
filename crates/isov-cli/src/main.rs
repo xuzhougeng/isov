@@ -91,7 +91,7 @@ struct LayerArgs {
     /// Stain image (TIFF, PNG, JPEG); repeatable. The layer is named after the file unless NAME= is given
     #[arg(long = "image", value_name = "[NAME=]PATH")]
     images: Vec<String>,
-    /// Cell boundaries (mask TIFF/PNG, GeoJSON, cellbin.gef, vertex CSV/Parquet or MERFISH GeoParquet);
+    /// Cell boundaries (mask TIFF/PNG, GeoJSON, cellbin.gef, vertex CSV/Parquet, MERFISH GeoParquet or Atera cells.zarr.zip);
     /// repeatable, e.g. one per segmentation program. Named after the file unless NAME= is given
     #[arg(long = "cells", value_name = "[NAME=]PATH")]
     cells: Vec<String>,
@@ -134,7 +134,7 @@ fn named(s: &str) -> Layer {
 
 #[derive(Args)]
 struct ImportArgs {
-    /// .gem(.gz), .gef, Visium output folder, matrix folder, or transcript CSV/Parquet or folder
+    /// .gem(.gz), .gef, Visium or Atera output folder, matrix folder, transcript CSV/Parquet or folder
     input: PathBuf,
     #[arg(short, long)]
     output: PathBuf,
@@ -149,7 +149,7 @@ struct ImportArgs {
     /// Micrometers per transcript or cell center coordinate unit. Overrides the detected CosMx pixel size
     #[arg(long, value_name = "UM")]
     unit_um: Option<f64>,
-    /// Also index individual molecules with IDs, assignments and metadata (transcript tables only)
+    /// Also index individual molecules with IDs, assignments and metadata (transcript tables and Atera)
     #[arg(long)]
     transcript_metadata: bool,
     /// Replace the output if it exists
