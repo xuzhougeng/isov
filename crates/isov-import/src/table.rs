@@ -279,7 +279,7 @@ pub fn header(path: &Path) -> Result<Vec<String>> {
     if is_parquet(path) { parquet_columns(path) } else { Ok(open_delimited(path)?.header) }
 }
 
-fn parse_u32(b: Option<&[u8]>) -> Result<u32> {
+pub(crate) fn parse_u32(b: Option<&[u8]>) -> Result<u32> {
     let b = b.context(tr("列数不足", "too few columns"))?.trim_ascii();
     let mut v = 0u32;
     ensure!(!b.is_empty(), "{}", tr("缺少数值", "missing value"));

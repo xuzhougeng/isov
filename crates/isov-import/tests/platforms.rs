@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use isov_core::{IsovFile, Progress};
-use isov_import::{Job, Layer, Metadata, Platform, detect, run};
+use isov_import::{Job, Layer, Metadata, Platform, detect, run, sample_choices};
 
 fn write(dir: &Path, name: &str, contents: &str) {
     fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
@@ -54,6 +54,87 @@ fn matrix(d: &Path) {
     write(d, "features.tsv", "a\tA\n");
     write(d, "barcodes.tsv", "b1\nb2\n");
     write(d, "matrix.mtx", "%%MatrixMarket matrix coordinate integer general\n1 2 2\n1 1 5\n1 2 3\n");
+}
+
+#[test]
+fn cosmx_matrix_matches_centers_by_fov_and_skips_unassigned_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, "S_exprMat_file.csv", "fov,cell_ID,A,B\n1,0,20,30\n1,1,2,4\n2,1,0,3\n");
+    write(d, "S_metadata_file.csv", "fov,cell_ID,CenterX_global_px,CenterY_global_px\n2,1,20,2\n1,1,-2,-3\n");
+    assert_eq!(detect(d).unwrap().platform, Platform::CosmxCells);
+    let mut job = Job::new(d.to_owned(), d.join("s.isov"));
+    job.unit_um = Some(0.5);
+    let notes = run(&job, &Progress::none()).unwrap();
+    assert!(notes.iter().any(|n| n.ends_with(" 50")));
+    let f = IsovFile::open(&job.output).unwrap();
+    assert_eq!(f.platform, "cosmx-cells");
+    assert_eq!(f.total_count, 9);
+    assert_eq!(f.geometry.origin_um, [-1., -2.]);
+    write(d, "S_tx_file.csv", "target,x_global_px,y_global_px\nA,-1,0\n");
+    assert_eq!(detect(d).unwrap().platform, Platform::Transcripts);
+    write(d, "T_tx_file.csv", "target,x_global_px,y_global_px\nA,1,0\n");
+    assert!(detect(d).is_err());
+}
+
+#[test]
+fn sample_picker_groups_cosmx_export_formats_but_rejects_mixed_platforms() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, "A/tx_file.csv", "target,x_global_px,y_global_px\nA,-1,0\n");
+    write(d, "batch/B/exprMat_file.csv", "fov,cell_ID,A\n1,1,2\n");
+    write(d, "batch/B/metadata_file.csv", "fov,cell_ID,CenterX_global_px,CenterY_global_px\n1,1,20,2\n");
+    assert_eq!(sample_choices(d), [d.join("A"), d.join("batch/B")]);
+    write(d, "batch/C/detected_transcripts.csv", "gene,x,y\nA,0,0\n");
+    assert!(sample_choices(d).is_empty());
+}
+
+#[test]
+fn nested_samples_have_separate_visium_images_and_no_cross_sample_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let a = d.join("series/A");
+    let b = d.join("series/B");
+    for sample in [&a, &b] {
+        matrix(&sample.join("filtered_feature_bc_matrix"));
+        write(sample, "spatial/tissue_positions_list.csv", "b1,1,0,0,25,10\nb2,1,0,1,25,210\n");
+        image::GrayImage::from_pixel(32, 32, image::Luma([32]))
+            .save(sample.join("spatial/tissue_hires_image.png"))
+            .unwrap();
+    }
+    assert_eq!(sample_choices(d), [a.clone(), b.clone()]);
+    write(&a, "spatial/scalefactors_json.json", r#"{"tissue_hires_scalef":0.25}"#);
+    assert!(detect(&b).unwrap().images.is_empty());
+    let hit = detect(&a).unwrap();
+    assert_eq!(hit.images, [a.join("spatial/tissue_hires_image.png")]);
+    let mut job = Job::new(a, d.join("A.isov"));
+    job.images.push(Layer::new(hit.images[0].clone()));
+    run(&job, &Progress::none()).unwrap();
+    let f = IsovFile::open(&job.output).unwrap();
+    assert_eq!(f.pixel_transform.unwrap().0[0], 0.5);
+    assert_eq!(f.images[0].transform.0, [2., 0., 0., 0., 2., 0.]);
+}
+
+#[test]
+fn xenium_folder_selects_registered_focus_and_cell_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for p in [
+        "transcripts.parquet",
+        "cell_boundaries.parquet",
+        "nucleus_boundaries.parquet",
+        "cells.parquet",
+        "morphology.ome.tif",
+        "morphology_focus/morphology_focus_0000.ome.tif",
+    ] {
+        write(d, p, "");
+    }
+    assert!(detect(d).unwrap().images.is_empty());
+    write(d, "experiment.xenium", r#"{"pixel_size":0.2125}"#);
+    let hit = detect(d).unwrap();
+    assert_eq!(hit.images, [d.join("morphology_focus/morphology_focus_0000.ome.tif")]);
+    assert_eq!(hit.metadata, Some(d.join("cells.parquet")));
+    assert_eq!(hit.cells, [d.join("cell_boundaries.parquet"), d.join("nucleus_boundaries.parquet")]);
 }
 
 #[test]

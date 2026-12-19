@@ -99,6 +99,7 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 | 矩阵 + 坐标（百创 S3000 等） | 有 | `barcodes` 里列出且在坐标表中有位置的捕获点。六列的 Visium 布局带组织内外，其余记为 3 |
 | Stereo-seq（GEM、GEF） | 没有 | 文件只有非零记录，没有 DNB 清单和组织范围 |
 | 转录本坐标（Xenium 等） | 没有 | 单分子成像没有捕获点 |
+| CosMx 细胞矩阵（`cosmx-cells`） | 没有 | 按视野与细胞编号匹配全局中心，记录的是该中心的靶标汇总计数。没有逐分子坐标，`cell_ID=0` 的计数不写入 |
 
 ## 多套细胞边界
 

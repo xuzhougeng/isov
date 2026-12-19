@@ -3,6 +3,7 @@
 //! 新增一个平台只需要两步：在 [`detect`] 里认出它，再写一个把记录推给 `Builder` 的函数。
 
 mod cosmx;
+mod folders;
 mod gef;
 mod image;
 mod mask;
@@ -21,6 +22,7 @@ use anyhow::{Context, Result, bail};
 use rust_hdf5::H5File;
 use isov_core::lang::tr;
 use isov_core::{Affine, Builder, Problem, Progress, IsovFile};
+pub use folders::sample_choices;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -29,6 +31,7 @@ pub enum Platform {
     VisiumHd,
     SpotMatrix,
     Transcripts,
+    CosmxCells,
 }
 
 impl Platform {
@@ -39,6 +42,7 @@ impl Platform {
             Self::VisiumHd => "visium-hd",
             Self::SpotMatrix => "spot-matrix",
             Self::Transcripts => "transcripts",
+            Self::CosmxCells => "cosmx-cells",
         }
     }
 
@@ -49,6 +53,7 @@ impl Platform {
             Self::VisiumHd => "Visium HD (2 µm)",
             Self::SpotMatrix => tr("矩阵 + 坐标（百创 S3000 等）", "Matrix + positions (BMK S3000, ...)"),
             Self::Transcripts => tr("转录本坐标表（Xenium 等）", "Transcript table (Xenium, ...)"),
+            Self::CosmxCells => tr("CosMx 细胞表达矩阵（按细胞中心显示）", "CosMx matrix at cell centers"),
         }
     }
 
@@ -62,15 +67,30 @@ impl Platform {
 #[derive(Clone, Debug)]
 pub struct Detected {
     pub platform: Platform,
+    /// 同一平台的不同导出格式可以出现在同一份样本列表里。
+    pub assay: Option<&'static str>,
     /// 实际要读取的文件或目录。
     pub path: PathBuf,
     pub images: Vec<PathBuf>,
     pub cells: Vec<PathBuf>,
+    /// 只预选和第一套边界配对的注释表。
+    pub metadata: Option<PathBuf>,
     pub sample: String,
     pub pitch_um: f64,
-    /// 使用全局像素坐标的 CosMx 转录本表。其它转录本默认是微米。
+    /// CosMx 全局像素坐标的单位，适用于转录本和细胞中心。
     pub cosmx_unit_um: Option<f64>,
     pub warning: Option<String>,
+}
+
+impl Detected {
+    pub fn label(&self) -> &'static str {
+        match (self.assay, self.platform) {
+            (Some("Visium"), _) if self.path.is_file() => "Visium (molecule_info.h5)",
+            (Some("Visium"), _) => "Visium (MTX)",
+            (_, Platform::CosmxCells) | (None, _) => self.platform.label(),
+            (Some(name), _) => name,
+        }
+    }
 }
 
 /// 图层的放置方式。省略时使用平台给出的配准。
@@ -112,7 +132,7 @@ pub struct Job {
     pub sample: Option<String>,
     /// 相邻捕获点的中心距，仅用于 [`Platform::SpotMatrix`]。
     pub pitch_um: Option<f64>,
-    /// 转录本表里一个坐标单位等于多少微米。
+    /// 转录本或细胞中心表里一个坐标单位等于多少微米。
     pub unit_um: Option<f64>,
     pub images: Vec<Layer>,
     pub cells: Vec<Layer>,
@@ -177,9 +197,11 @@ pub fn detect(path: &Path) -> Result<Detected> {
     }
     let found = |platform, path: &Path| Detected {
         platform,
+        assay: None,
         path: path.to_owned(),
         images: Vec::new(),
         cells: Vec::new(),
+        metadata: None,
         sample: stem(path),
         pitch_um: BMK_S3000_PITCH_UM,
         cosmx_unit_um: None,
@@ -212,6 +234,8 @@ pub fn detect(path: &Path) -> Result<Detected> {
             "transcripts.parquet", "transcripts.csv.gz", "detected_transcripts.csv", "detected_transcripts.parquet",
         ]).or_else(|| cosmx::transcripts(path)).or_else(|| merfish::regions(path)) {
             Some(found(Platform::Transcripts, &t))
+        } else if let Some(matrix) = cosmx::matrix(path) {
+            Some(found(Platform::CosmxCells, &matrix))
         } else if let Some(gef) = exists(path, &["tissue.gef", "raw.gef"]).filter(|_| path.join("cellbin.gef").is_file()) {
             let mut d = found(Platform::StereoGef, &gef);
             d.cells.extend(exists(path, &["cellbin.gef"]));
@@ -248,35 +272,52 @@ pub fn detect(path: &Path) -> Result<Detected> {
         if d.platform == Platform::SpotMatrix {
             if d.path.is_file() {
                 molecules::validate(&d.path)?;
+                d.assay = Some("Visium");
                 d.pitch_um = 100.0;
             } else if mtx::find(&d.path).is_some_and(|files| files.visium) {
+                d.assay = Some("Visium");
                 d.pitch_um = 100.0;
             } else if let Some(um) = dbit_pitch(&d.path) {
+                d.assay = Some("DBiT");
                 d.pitch_um = um;
                 d.warning = Some(tr("间距来自 DBiT 目录名，请核对中心距。", "DBiT spacing inferred from the folder name. Verify the center distance.").into());
             } else {
+                if exists(&d.path, &["cell_locations.tsv.gz", "cell_locations.tsv"]).is_some() {
+                    d.assay = Some("SeekSpace");
+                } else if d.path.join("level_matrix/level_1").is_dir() {
+                    d.assay = Some("BMK (level 1)");
+                }
                 d.warning = Some(tr(
                     "坐标表不含物理单位。默认间距 3.5 μm 适用于百创 S3000，请按实际数据修改。",
                     "Positions have no units. The default spacing of 3.5 µm is for BMK S3000. Check your platform.",
                 ).into());
             }
         }
+        if d.platform == Platform::CosmxCells {
+            d.assay = Some("CosMx");
+            d.cosmx_unit_um = Some(cosmx::pixel_size(&d.path, &mut d.warning));
+        }
         if d.platform == Platform::Transcripts && let Some(dir) = d.path.parent() {
             let name = lower_name(&d.path);
             if name.starts_with("transcripts.") || name.starts_with("detected_transcripts.") {
                 d.cells.extend(exists(dir, &["cell_boundaries.parquet", "cell_boundaries.csv.gz"]));
+                if name.starts_with("detected_transcripts.") {
+                    d.assay = Some("MERFISH");
+                } else if dir.join("experiment.xenium").is_file() {
+                    d.assay = Some("Xenium");
+                }
             }
             if cosmx::is_tx(&name) {
                 let header = table::header(&d.path)?;
                 if cosmx::global(&header) {
-                    let um = cosmx::scale(dir);
-                    d.cosmx_unit_um = Some(um.unwrap_or(0.12028));
-                    if um.is_none() {
-                        d.warning = Some(tr("请核对 CosMx 像素大小，暂用 0.12028 μm。", "Verify the assumed CosMx pixel size of 0.12028 µm.").into());
-                    }
+                    d.assay = Some("CosMx");
+                    d.cosmx_unit_um = Some(cosmx::pixel_size(&d.path, &mut d.warning));
                     d.cells.extend(cosmx::polygons(&d.path));
                 }
             }
+        }
+        if path.is_dir() {
+            folders::companions(d);
         }
         return Ok(d.clone());
     }
@@ -320,7 +361,7 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     let mut notes = Notes::new();
     let overridden = match found.platform {
         Platform::SpotMatrix => job.pitch_um.is_some(),
-        Platform::Transcripts => job.unit_um.is_some(),
+        Platform::Transcripts | Platform::CosmxCells => job.unit_um.is_some(),
         _ => false,
     };
     if !overridden {
@@ -334,6 +375,7 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
             molecules::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut notes)?
         }
         Platform::SpotMatrix => mtx::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut notes)?,
+        Platform::CosmxCells => cosmx::import_cells(&found.path, &partial.0, &sample, unit_um, progress, &mut notes)?,
         Platform::Transcripts => {
             table::import_transcripts(&found.path, &partial.0, &sample, unit_um, progress, &mut notes)?;
             let pixel = if found.cosmx_unit_um.is_some() {
@@ -453,7 +495,14 @@ fn add_to(
         })
     };
     for layer in images {
-        image::import(file, &layer.path, &layer.name(), need(layer)?, progress)
+        let mut transform = need(layer)?;
+        if layer.placement.is_none() && let Some(scale) = folders::visium_scale(&layer.path) {
+            // 缩略图像素先映射回全分辨率图像，保留 HD 的旋转和平移。边界仍在全分辨率坐标系。
+            for i in [0, 1, 3, 4] {
+                transform.0[i] /= scale;
+            }
+        }
+        image::import(file, &layer.path, &layer.name(), transform, progress)
             .with_context(|| layer.path.display().to_string())?;
     }
     let mut planes = HashMap::new();

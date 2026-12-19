@@ -377,8 +377,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()))
-            && self.dialog.is_none()
+            && self.dialog.as_ref().is_none_or(Dialog::accepts_input)
         {
+            self.dialog = None;
             self.open(&path, &ctx);
         }
         let (mut open, mut import, mut add) = (false, false, false);
@@ -418,8 +419,8 @@ impl eframe::App for App {
                     ui.label(RichText::new(tr("检查细胞分割", "Check cell segmentation")).size(26.0));
                     ui.add_space(6.0);
                     ui.weak(tr(
-                        "把原始表达、核染色和细胞边界叠在一起看。可以直接把文件拖进来。",
-                        "Raw expression, nuclear stain and cell boundaries in one view. You can drop a file here.",
+                        "拖入一个样本文件夹，自动识别表达、染色图和细胞边界。也可直接打开 .isov 文件。",
+                        "Drop a sample folder to find expression, stains and cell boundaries, or open an .isov file.",
                     ));
                     ui.add_space(18.0);
                     ui.horizontal(|ui| {
@@ -565,6 +566,9 @@ fn color_button(ui: &mut egui::Ui, color: [u8; 3], on: bool, label: &str, auto: 
 
 /// 成像平台数的是转录本，测序平台数的是 UMI。
 fn amount(file: &IsovFile, n: u64) -> String {
+    if file.platform == "cosmx-cells" {
+        return format!("{} {}", thousands(n), tr("个计数", "counts"));
+    }
     let point = file.geometry.spot_shape == SpotShape::Point;
     format!("{} {}", thousands(n), if point { tr("个转录本", "transcripts") } else { "UMI" })
 }
@@ -656,6 +660,7 @@ impl Session {
             "visium-hd" => "Visium HD",
             "spot-matrix" => tr("捕获点矩阵", "Spot matrix"),
             "transcripts" => tr("转录本坐标", "Transcripts"),
+            "cosmx-cells" => tr("CosMx 细胞中心表达", "CosMx cell centers"),
             other => other,
         };
         ui.weak(format!("{platform} · {w:.1} × {h:.1} mm"));
@@ -673,7 +678,8 @@ impl Session {
         ui.separator();
 
         ui.label(RichText::new(tr("基因", "Genes")).strong());
-        self.gene_search(ui);
+        // 搜索结果在按下时消失。分开控件 ID，避免松开时点到同一位置的图层开关。
+        ui.push_id("gene search", |ui| self.gene_search(ui));
         self.gene_list(ui);
         if ui.button(tr("新建标记组…", "New marker set…")).on_hover_text(tr("一组基因合在一起，显示为一个颜色", "Several genes shown together in one color")).clicked() {
             self.editor = Some(Editor { layer: None, name: String::new(), genes: String::new(), error: None });
@@ -929,12 +935,13 @@ impl Session {
             for &g in &hits {
                 let gene = &self.tiles.file().genes[g as usize];
                 let row = ui.horizontal(|ui| {
-                    let r = ui.add(egui::Button::new(&gene.name).frame(false));
-                    ui.weak(amount(self.tiles.file(), gene.total));
-                    r
+                    let name = ui.add(egui::Button::new(&gene.name).frame(false));
+                    let total = RichText::new(amount(self.tiles.file(), gene.total)).weak();
+                    let count = ui.add(egui::Button::new(total).frame(false));
+                    name.is_pointer_button_down_on() || count.is_pointer_button_down_on()
                 });
                 // 用按下而不是松开判断：按下时输入框失去焦点，列表随即消失。
-                if row.inner.is_pointer_button_down_on() {
+                if row.inner {
                     chosen = Some(g);
                 }
             }
@@ -1500,6 +1507,59 @@ mod tests {
         let s = session(&mut h);
         assert_eq!((s.layers.cells, &s.layers.cell_colors[..]), (Some(0), &[None, Some([255, 255, 0]), None][..]));
         assert!(!s.layers.contour && s.layers.genes[1].color == [0x10, 0x30, 0xF0]);
+        drop(h);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn drop_sample_collection_and_import_without_overwriting() {
+        let _lang = language::lock_english();
+        let dir = std::env::temp_dir().join(format!("isov-folder-drop-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["Lung1", "Lung2"] {
+            let sample = dir.join(name);
+            std::fs::create_dir(&sample).unwrap();
+            std::fs::write(sample.join("tx_file.csv"), "x_global_px,y_global_px,target\n-10,3,A\n").unwrap();
+            std::fs::write(sample.join("polygons.csv"),
+                "fov,cellID,x_global_px,y_global_px\n1,7,-12,0\n1,7,-8,0\n1,7,-10,7\n").unwrap();
+            std::fs::write(sample.join("metadata_file.csv"), "fov,cell_ID,kind\n1,7,alpha\n").unwrap();
+        }
+        let existing = dir.join("Lung2.isov");
+        std::fs::write(&existing, "keep").unwrap();
+        let mut h = Harness::builder().with_size(Vec2::new(1100., 740.)).wgpu()
+            .build_eframe(|cc| App::new(cc, Start::default()).unwrap());
+        h.input_mut().dropped_files.push(egui::DroppedFile { path: Some(dir.clone()), ..Default::default() });
+        h.step();
+        h.input_mut().dropped_files.clear();
+        h.run();
+        h.get_by_role(egui::accesskit::Role::ComboBox).click();
+        h.run();
+        h.get_by_label("Lung2").click();
+        // 选定样本后出现图层与注释，等滚动区域和居中的对话框完成布局。
+        h.run();
+        h.get_by_label("Lung2 (2).isov");
+        h.get_by_label("Import").click();
+        h.step();
+        assert!(!h.state().dialog.as_ref().is_some_and(Dialog::accepts_input), "import did not start");
+        settle(&mut h, "folder import", |a| a.session.is_some());
+        let file = h.state().session.as_ref().unwrap().tiles.file();
+        assert_eq!(file.sample, "Lung2");
+        assert_eq!(file.path(), dir.join("Lung2 (2).isov"));
+        assert_eq!(file.metadata_names("polygons").unwrap(), ["kind"]);
+        assert_eq!(std::fs::read_to_string(existing).unwrap(), "keep");
+        // 在搜索结果上按下并松开鼠标后，新添加的图层应保持显示。
+        h.state_mut().message = None;
+        h.step();
+        let search = egui::accesskit::Role::TextInput;
+        h.get_by_role(search).click();
+        h.step();
+        h.get_by_role(search).type_text("A");
+        h.step();
+        h.get_by_label("A").click();
+        h.step();
+        let genes = &h.state().session.as_ref().unwrap().layers.genes;
+        assert_eq!(genes.len(), 1);
+        assert!(genes[0].visible);
         drop(h);
         std::fs::remove_dir_all(&dir).unwrap();
     }
