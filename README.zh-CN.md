@@ -126,6 +126,27 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 之后在左侧勾选，就能在同一位置切换。每套可以选自己的颜色，画成轮廓、填充（mask）或两者都画，各有透明度。
 只填充时，挨在一起的细胞会连成一片，要看清分界请同时打开轮廓。
 
+**同时看两套轮廓。** 勾选主边界，在“叠加轮廓”选择另一套。填充、细胞 metadata 和鼠标拾取属于主边界。
+两套轮廓可以分别改色，按住空格同时隐藏。
+
+**逐分子检查。** 将每行一个分子的 CSV、TSV、Parquet 或样本文件夹拖入窗口，勾选“保留转录本 ID 和归属等信息”。
+放大后在“转录本着色”选择列，悬停查看分子编号、基因和各列原值。无需细胞轮廓。该选项需要额外的临时空间和存储空间，
+旧文件需要从原表重新导入才能补全分子信息。
+
+同一张表中可以加入多套 `assignment_方法名` 列。若外部方法单独提供 Parquet 表，可用[合并脚本](scripts/join_assignments.py)
+按唯一的 `transcript_id` 匹配。脚本使用 PyArrow 和磁盘上的临时 SQLite 数据库，方法表另需 `cell_id`。
+允许方法表只覆盖部分分子，遇到重复编号或来自其他样本的未知编号会报错。
+
+```sh
+python scripts/join_assignments.py transcripts.parquet other.parquet joined.parquet --method Other
+isov import joined.parquet --transcript-metadata -o review.isov
+isov-viewer review.isov --transcript-color cell_id --compare-assignment assignment_Other
+```
+
+明确未分配请写 `UNASSIGNED`，空值表示缺数据。各工具若用 0 等标签表示背景，先核实含义再转换。
+默认只比较有无分配。两列编号已逐细胞对应时，才勾选“两列使用同一套细胞 ID”。分配差异需要人工复核，不能直接判错。
+已导入两套命名边界时，可用 `--cells First --overlay Second` 复现视图。字段规则见[逐分子检查](docs/FORMAT.md#逐分子检查)。
+
 **暂时不看某个基因。** 点基因或标记组前的眼睛按钮，或点它的名称，就会从画面上隐藏；再点恢复，颜色和基因都还在。
 
 **自选颜色。** 点基因或边界旁的圆点，从调色板选，或输入颜色代码（如 `#FF8800`）。

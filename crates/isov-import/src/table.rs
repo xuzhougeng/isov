@@ -186,11 +186,10 @@ pub fn rows(
     let mut rec = csv::ByteRecord::new();
     let mut n = 0u64;
     while d.csv.read_byte_record(&mut rec)? {
-        let cells: Cells = columns
+        let cells = columns
             .iter()
-            .map(|c| c.and_then(|i| rec.get(i)).filter(|b| !b.is_empty()).map_or(Cell::Missing, Cell::Text))
-            .collect();
-        each(&cells.0[..cells.1]).with_context(|| format!("{} {}", tr("数据行", "data row"), n + 1))?;
+            .map(|c| c.and_then(|i| rec.get(i)).filter(|b| !b.is_empty()).map_or(Cell::Missing, Cell::Text));
+        with_cells(cells, &mut each).with_context(|| format!("{} {}", tr("数据行", "data row"), n + 1))?;
         n += 1;
         if n.is_multiple_of(1 << 20) {
             tick(fraction(&d.read, d.size))?;
@@ -199,18 +198,17 @@ pub fn rows(
     Ok(())
 }
 
-/// 固定容量的列数组，避免每行分配。一次最多读 8 列。
-struct Cells<'a>([Cell<'a>; 8], usize);
-
-impl<'a> FromIterator<Cell<'a>> for Cells<'a> {
-    fn from_iter<I: IntoIterator<Item = Cell<'a>>>(iter: I) -> Self {
-        let mut out = Cells([const { Cell::Missing }; 8], 0);
-        for c in iter {
-            out.0[out.1] = c;
-            out.1 += 1;
-        }
-        out
+// Keep the common expression-only path allocation-free. Review tables can be wider.
+fn with_cells<'a>(cells: impl ExactSizeIterator<Item = Cell<'a>>, each: &mut impl FnMut(&[Cell]) -> Result<()>) -> Result<()> {
+    let n = cells.len();
+    let mut buf = [const { Cell::Missing }; 16];
+    if n > buf.len() {
+        return each(&cells.collect::<Vec<_>>());
     }
+    for (dst, value) in buf.iter_mut().zip(cells) {
+        *dst = value;
+    }
+    each(&buf[..n])
 }
 
 fn parquet_rows(
@@ -245,7 +243,8 @@ fn parquet_rows(
                 let a = batch.column_by_name(name).context("column")?;
                 // 64 位细胞编号可能超过 f64 的精确整数范围。
                 let wide_id = matches!(a.data_type(), DataType::Int64 | DataType::UInt64)
-                    && crate::metadata::ID.iter().chain(["fov"].iter()).any(|id| name.eq_ignore_ascii_case(id));
+                    && (crate::metadata::ID.iter().chain(["fov", "transcript_id", "molecule_id"].iter()).any(|id| name.eq_ignore_ascii_case(id))
+                        || review_column(name));
                 let is_num = !wide_id
                     && (a.data_type().is_numeric() || a.data_type() == &DataType::Boolean);
                 Ok(if matches!(a.data_type(), DataType::Binary | DataType::LargeBinary) && name.eq_ignore_ascii_case("Geometry") {
@@ -258,16 +257,15 @@ fn parquet_rows(
             })
             .collect::<Result<_>>()?;
         for i in 0..batch.num_rows() {
-            let cells: Cells = cols
+            let cells = cols
                 .iter()
                 .map(|c| match c {
                     Col::Text(a) if a.is_valid(i) => Cell::Text(a.as_string::<i32>().value(i).as_bytes()),
                     Col::Binary(a) if a.is_valid(i) => Cell::Text(a.as_binary::<i32>().value(i)),
                     Col::Num(a) if a.is_valid(i) => Cell::Num(a.as_primitive::<Float64Type>().value(i)),
                     _ => Cell::Missing,
-                })
-                .collect();
-            each(&cells.0[..cells.1])?;
+                });
+            with_cells(cells, &mut each)?;
         }
         done += batch.num_rows() as i64;
         tick(done as f32 / total as f32)?;
@@ -348,12 +346,19 @@ pub fn import_gem(path: &Path, out: &Path, sample: &str, progress: &Progress, no
     Ok(Some(Affine::scale_offset(geometry.unit_um, geometry.origin_um)))
 }
 
-/// 单分子坐标表。坐标量化到 0.1 µm。
+fn review_column(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "cell_id" | "overlaps_nucleus" | "qv" | "z_location" | "nucleus_distance")
+        || name.starts_with("assignment_") || name.starts_with("meta_")
+}
+
+/// 单分子坐标表。表达量化到 0.1 µm，检查图层保留原始坐标。
 pub fn import_transcripts(
     path: &Path,
     out: &Path,
     sample: &str,
     unit_um: f64,
+    review: bool,
     progress: &Progress,
     notes: &mut Notes,
 ) -> Result<Option<Affine>> {
@@ -387,23 +392,52 @@ pub fn import_transcripts(
         spot_um: 0.0,
     };
     let mut b = Builder::new(out, "transcripts", sample, geometry)?;
+    let mut cols = cols.to_vec();
+    let id = find(&h, &["transcript_id", "molecule_id"]);
+    let mut writer = if review {
+        let mut names = vec![id.map_or_else(|| "source_row".to_owned(), |i| h[i].clone())];
+        cols.push(id);
+        for (i, name) in h.iter().enumerate().filter(|(_, name)| review_column(name)) {
+            ensure!(!names.iter().any(|n| n.eq_ignore_ascii_case(name)), "duplicate transcript column {name}");
+            names.push(name.clone());
+            cols.push(Some(i));
+        }
+        ensure!(names.len() > 1, "{}", tr("未找到 cell_id、assignment_*、meta_* 或质量等列", "no cell_id, assignment_*, meta_* or quality columns"));
+        let dir = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Some(isov_core::transcripts::TranscriptWriter::new(dir, names)?)
+    } else {
+        None
+    };
+    let mut row = 0u64;
     let mut genes = Genes::default();
     let mut dropped = 0u64;
     rows(
         path,
         &cols,
         |c| {
+            row += 1;
             if !keep(c)? {
                 dropped += 1;
                 return Ok(());
             }
             let Cell::Text(key) = c[0] else { bail!("{}", tr("缺少基因名", "missing gene name")) };
             let g = genes.get(&mut b, key, || String::from_utf8_lossy(key).into_owned());
-            let q = |k: usize| -> Result<u32> {
-                Ok(((c[k + 1].num()? * unit_um - origin[k]) / TRANSCRIPT_UNIT_UM).floor().max(0.0) as u32)
-            };
-            let n = if matches!(c[3], Cell::Missing) { 1 } else { c[3].num()? as u32 };
-            b.push(g, q(0)?, q(1)?, n)
+            let xy = [c[1].num()? * unit_um, c[2].num()? * unit_um];
+            ensure!(xy.iter().all(|v| v.is_finite()), "non-finite transcript coordinate");
+            let [x, y] = [0, 1].map(|k| ((xy[k] - origin[k]) / TRANSCRIPT_UNIT_UM).floor().max(0.0) as u32);
+            let n = if matches!(c[3], Cell::Missing) { 1.0 } else { c[3].num()? };
+            if let Some(w) = &mut writer {
+                ensure!(n == 1.0, "{}", tr("逐分子检查要求每行一个分子", "transcript review requires one molecule per row"));
+                let mut fields = c[5..].iter().map(|v| Ok(v.text()?.unwrap_or_default())).collect::<Result<Vec<_>>>()?;
+                if id.is_none() {
+                    fields[0] = row.to_string().into();
+                }
+                ensure!(!fields[0].is_empty(), "missing transcript ID in row {row}");
+                let tile = [x, y].map(|v| v / geometry.tile_size);
+                ensure!(tile.iter().all(|&v| v <= 65535), "transcript out of bounds");
+                w.push(isov_core::morton::encode(tile[0], tile[1]), g, xy, &fields.iter().map(|v| v.as_ref()).collect::<Vec<_>>())?;
+            }
+            b.push(g, x, y, n as u32)
         },
         |f| progress.report(tr("读取表达", "Reading expression"), f),
     )?;
@@ -411,6 +445,11 @@ pub fn import_transcripts(
         notes.push(format!("{} {dropped}", tr("已略去 QV < 20 的低质量转录本，数量", "transcripts with QV < 20 omitted:")));
     }
     b.finish(progress)?;
+    if let Some(w) = writer {
+        let file = rust_hdf5::H5File::open_rw(out)?;
+        w.finish(&file, progress)?;
+        file.close()?;
+    }
     Ok(None)
 }
 

@@ -239,11 +239,27 @@ impl App {
                         }
                     }
                 }
+                if let Some(name) = &start.overlay {
+                    let names = &s.tiles.file().segmentations;
+                    s.layers.overlay = names.iter().position(|n| n == name).map(|i| i as u32)
+                        .filter(|&i| Some(i) != s.layers.cells);
+                    if s.layers.overlay.is_none() {
+                        app.message = Some((tr("请选择另一套边界", "Choose a different overlay").into(), names.join(", ")));
+                    }
+                }
+                if let Some(name) = &start.transcript_color {
+                    let cols = s.tiles.file().transcripts.as_ref().map_or(&[][..], |t| t.columns.as_slice());
+                    s.layers.review = crate::review::Review::resolve(cols, name, start.compare_assignment.as_deref(), start.shared_cell_ids);
+                    if s.layers.review.is_none() {
+                        app.message = Some((tr("转录本列不可用或无法比较", "Unavailable or incompatible transcript columns").into(),
+                            cols.iter().skip(1).cloned().collect::<Vec<_>>().join(", ")));
+                    }
+                }
                 if let Some([contour, mask]) = start.cells_style {
                     (s.layers.contour, s.layers.mask) = (contour, mask);
                 }
-                if start.cells_color.is_some() {
-                    s.layers.cell_colors.fill(start.cells_color);
+                if let Some(layer) = s.layers.cells {
+                    s.layers.cell_colors[layer as usize] = start.cells_color;
                 }
                 if let Some(name) = &start.color_by {
                     let layer = s.layers.cells.unwrap_or(0);
@@ -298,6 +314,8 @@ impl App {
                         new.camera = old.camera;
                         new.next_color = old.next_color;
                         new.layers.genes = old.layers.genes;
+                        new.layers.review = old.layers.review;
+                        new.layers.mark_scale = old.layers.mark_scale;
                         new.angle = old.angle;
                         (new.layers.contour, new.layers.contour_opacity) = (old.layers.contour, old.layers.contour_opacity);
                         (new.layers.mask, new.layers.mask_opacity) = (old.layers.mask, old.layers.mask_opacity);
@@ -307,6 +325,9 @@ impl App {
                             match before.iter().position(|n| n == name) {
                                 Some(o) => {
                                     new.layers.cell_colors[i] = old.layers.cell_colors[o];
+                                    if old.layers.overlay == Some(o as u32) {
+                                        new.layers.overlay = Some(i as u32);
+                                    }
                                     if old.layers.cells == Some(o as u32) {
                                         new.layers.cells = Some(i as u32);
                                     }
@@ -585,6 +606,8 @@ impl Session {
             image_opacity: 0.8,
             image_gain: 1.0,
             cells: (!file.segmentations.is_empty()).then_some(0),
+            overlay: None,
+            review: None,
             cell_colors: vec![None; file.segmentations.len()],
             contour: true,
             contour_opacity: display::CONTOUR_OPACITY,
@@ -684,7 +707,11 @@ impl Session {
         if ui.button(tr("新建标记组…", "New marker set…")).on_hover_text(tr("一组基因合在一起，显示为一个颜色", "Several genes shown together in one color")).clicked() {
             self.editor = Some(Editor { layer: None, name: String::new(), genes: String::new(), error: None });
         }
-        if !self.layers.genes.is_empty() {
+        if let Some(index) = &self.tiles.file().transcripts {
+            ui.separator();
+            crate::review::panel(ui, &index.columns, &mut self.layers.review);
+        }
+        if !self.layers.genes.is_empty() || self.layers.review.is_some() {
             ui.horizontal(|ui| {
                 ui.label(tr("点大小", "Dot size"));
                 ui.add(egui::Slider::new(&mut self.layers.mark_scale, 0.5..=4.0).logarithmic(true).show_value(false));
@@ -729,6 +756,11 @@ impl Session {
                             row = row.on_hover_text(format!("{} {source}", tr("来自", "From")));
                         }
                         if row.changed() {
+                            if !on {
+                                self.layers.overlay = None;
+                            } else if self.layers.overlay == Some(i as u32) {
+                                self.layers.overlay = self.layers.cells;
+                            }
                             self.layers.cells = on.then_some(i as u32);
                             // metadata 属于某一个边界图层。
                             self.layers.colors = None;
@@ -739,6 +771,22 @@ impl Session {
         }
         if self.layers.cells.is_some() {
             let l = &mut self.layers;
+            if file.segmentations.len() > 1 {
+                let off = tr("不叠加", "Off");
+                ui.horizontal(|ui| {
+                    ui.label(tr("叠加轮廓", "Overlay"));
+                    egui::ComboBox::from_id_salt("overlay").width(ui.available_width()).truncate()
+                        .selected_text(l.overlay.map_or(off, |i| file.segmentations[i as usize].as_str()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut l.overlay, None, off);
+                            for (i, name) in file.segmentations.iter().enumerate() {
+                                if Some(i as u32) != l.cells && ui.selectable_value(&mut l.overlay, Some(i as u32), name).clicked() {
+                                    l.contour = true;
+                                }
+                            }
+                        });
+                });
+            }
             let mut filled = *l.filled();
             egui::Grid::new("cell style").num_columns(2).show(ui, |ui| {
                 for (label, on, opacity) in [
@@ -1057,6 +1105,12 @@ impl Session {
         let pointer = response.hover_pos();
         self.update_hover(pointer.map(|p| camera.to_um(rect, p)), &shown);
         self.overlay(ui, rect, camera, &shown, pointer);
+        if let Some(p) = pointer && self.layers.review.is_some() {
+            let radius = (2.0 * self.layers.mark_scale as f64).max(4.0) / camera.scale;
+            if let Some(text) = canvas::molecule_at(&mut self.tiles, &shown, camera.to_um(rect, p), radius) {
+                response.on_hover_ui_at_pointer(|ui| { ui.label(text); });
+            }
+        }
     }
 
     /// 数据读到以后，或隐藏的分类变化后，重建色表。
@@ -1140,7 +1194,7 @@ impl Session {
         let hit = um.and_then(|p| canvas::pick(&mut self.tiles, shown, p));
         self.hover = hit.map(|h| {
             // 指针还在同一个细胞里时不重复读取编号。
-            let known = self.hover.as_ref().filter(|(o, _)| o.cell == h.cell).map(|(_, id)| id.clone());
+            let known = self.hover.as_ref().filter(|(o, _)| o.layer == h.layer && o.cell == h.cell).map(|(_, id)| id.clone());
             let id = known.unwrap_or_else(|| {
                 let seg = self.layers.cells.and_then(|i| self.tiles.segmentation(i));
                 seg.and_then(|s| s.cell_id(h.cell).ok()).unwrap_or_default()
@@ -1207,6 +1261,9 @@ impl Session {
         }
         if self.angle != 0.0 {
             parts.push(format!("{} {:.1}°", tr("旋转", "Rotated"), self.angle));
+        }
+        if shown.molecules_too_small {
+            parts.push(tr("放大后显示转录本着色", "Zoom in for transcript colors").to_owned());
         }
         if shown.cells_too_small {
             parts.push(tr("放大后显示细胞边界", "Zoom in to see cell boundaries").to_owned());
@@ -1382,6 +1439,48 @@ mod tests {
         assert!(close(a, ends[0]) && close(b, ends[1]), "{a:?} {b:?}");
         drop(h);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn review_pixels_and_secondary_contours() {
+        let _lang = language::lock_english();
+        let dir = std::env::temp_dir().join(format!("isov-review-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (_, cells) = data(&dir);
+        let csv = dir.join("transcripts.csv");
+        std::fs::write(&csv, "gene,x,y,transcript_id,cell_id,assignment_B\nA,10,10,007,5,2\nA,25,10,008,UNASSIGNED,7\n").unwrap();
+        let other = dir.join("secondary.csv");
+        std::fs::write(&other, "cell_id,vertex_x,vertex_y\n2,19,2\n2,29,2\n2,29,18\n2,19,18\n").unwrap();
+        let mut job = isov_import::Job::new(csv, dir.join("review.isov"));
+        let mut primary = isov_import::Layer::new(cells);
+        primary.placement = Some(isov_import::Placement { um_per_px: 0.5, offset_um: [0.0, 0.0] });
+        job.cells = vec![primary, isov_import::Layer::new(other)];
+        job.transcript_metadata = true;
+        isov_import::run(&job, &isov_core::Progress::none()).unwrap();
+        let start = Start {
+            file: Some(job.output), cells: Some("cells".into()), overlay: Some("secondary".into()),
+            transcript_color: Some("cell_id".into()), compare_assignment: Some("assignment_B".into()),
+            center: Some([16., 10.]), size: Some(32.), ..Default::default()
+        };
+        let mut h = Harness::builder().with_size(Vec2::new(1200.0, 900.0)).wgpu().build_eframe(|cc| App::new(cc, start).unwrap());
+        h.state_mut().session.as_mut().unwrap().layers.density = false;
+        settle(&mut h, "review", |a| a.session.as_ref().unwrap().tiles.idle());
+        let canvas = Rect::from_min_max(Pos2::new(PANEL, 0.0), Pos2::new(1200.0, 900.0));
+        let at = |um| h.state().session.as_ref().unwrap().camera.unwrap().to_screen(canvas, um) * h.ctx.pixels_per_point();
+        let points = [[10.,10.],[25.,10.],[19.,10.]].map(at);
+        let image = h.render().unwrap();
+        let rgb = |p: Pos2| image.get_pixel(p.x as u32, p.y as u32).0;
+        assert_eq!(rgb(points[0]), crate::review::palette(false)[2]);
+        assert_eq!(rgb(points[1]), crate::review::palette(false)[4]);
+        let [red, green, blue, _] = rgb(points[2]);
+        assert!(red > green && green > blue, "overlay must be gold");
+        h.get_by_label("Shared cell IDs").click();
+        h.step();
+        settle(&mut h, "shared", |a| a.session.as_ref().unwrap().tiles.idle());
+        let image = h.render().unwrap();
+        assert_eq!(image.get_pixel(points[0].x as u32, points[0].y as u32).0, crate::review::palette(false)[5]);
+        drop(h);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// 两种软件的分割结果文件同名：各起名字后一起导入，切换着看，改颜色、改成填充。

@@ -11,6 +11,7 @@ pub mod metadata;
 pub mod morton;
 pub mod pyramid;
 pub mod read;
+pub mod transcripts;
 
 use std::sync::Arc;
 

@@ -8,6 +8,7 @@ mod canvas;
 mod gpu;
 mod import;
 mod language;
+mod review;
 mod tiles;
 
 use std::path::PathBuf;
@@ -28,6 +29,10 @@ USAGE
   --markers   genes to show together in one color; repeatable
   --colors    color codes such as '#FF0000', for --genes and then --markers in order
   --cells     boundary layer to show (default: the first one)
+  --overlay   second boundary layer, drawn as an outline
+  --transcript-color   molecule metadata column to display
+  --compare-assignment second assignment column (compare assigned/unassigned status)
+  --shared-cell-ids    also compare cell identifiers in a shared namespace
   --cells-style   contour (default), mask, or both
   --cells-color   color code of the boundaries
   --color-by  cell metadata column that colors the cells
@@ -48,6 +53,10 @@ pub struct Start {
     /// 依次对应 `genes` 和 `markers`。
     pub colors: Vec<[u8; 3]>,
     pub cells: Option<String>,
+    pub overlay: Option<String>,
+    pub transcript_color: Option<String>,
+    pub compare_assignment: Option<String>,
+    pub shared_cell_ids: bool,
     /// 是否画轮廓、是否填充。
     pub cells_style: Option<[bool; 2]>,
     pub cells_color: Option<[u8; 3]>,
@@ -77,6 +86,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Start, String> {
             }
             "--colors" => start.colors = value()?.split(',').map(color).collect::<Result<_, _>>()?,
             "--cells" => start.cells = Some(value()?),
+            "--overlay" => start.overlay = Some(value()?),
+            "--transcript-color" => start.transcript_color = Some(value()?),
+            "--compare-assignment" => start.compare_assignment = Some(value()?),
+            "--shared-cell-ids" => start.shared_cell_ids = true,
             "--cells-style" => {
                 start.cells_style = Some(display::cell_style(&value()?).ok_or("--cells-style is contour, mask or both")?);
             }
@@ -90,6 +103,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Start, String> {
     }
     if start.colors.len() > start.genes.len() + start.markers.len() {
         return Err("--colors has more colors than there are --genes and --markers".into());
+    }
+    if start.compare_assignment.is_some() && start.transcript_color.is_none() {
+        return Err("--compare-assignment requires --transcript-color".into());
+    }
+    if start.shared_cell_ids && start.compare_assignment.is_none() {
+        return Err("--shared-cell-ids requires --compare-assignment".into());
     }
     Ok(start)
 }

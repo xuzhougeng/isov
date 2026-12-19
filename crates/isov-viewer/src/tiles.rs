@@ -13,6 +13,7 @@ use isov_core::metadata::{Coloring, MISSING};
 use isov_core::{GeneIndex, GeneSet, IsovFile, Segmentation, read::CellBatch};
 
 use crate::gpu::{CellVertex, Gpu, Shape};
+use crate::review::Review;
 
 /// 瓦片缓存上限。
 const CACHE_BYTES: usize = 256 << 20;
@@ -48,6 +49,7 @@ impl Paint {
 pub enum Source {
     /// 基因组合的编号，见 [`Tiles::genes`]。
     Genes(u32),
+    Transcripts(Review),
     Density,
     Image(u32),
     Cells(u32),
@@ -70,6 +72,7 @@ pub struct Tile {
     pub shape: Option<Shape>,
     pub size: [u32; 2],
     pub cells: Option<CellBatch>,
+    pub molecules: Option<isov_core::transcripts::TranscriptTile>,
     bytes: usize,
 }
 
@@ -192,7 +195,7 @@ impl Tiles {
                     // 失败也放一个空瓦片，否则会无限重试。
                     let (tile, err) = match r {
                         Ok(t) => (t, None),
-                        Err(e) => (Tile { shape: None, size: [0; 2], cells: None, bytes: 64 }, Some(e)),
+                        Err(e) => (Tile { shape: None, size: [0; 2], cells: None, molecules: None, bytes: 64 }, Some(e)),
                     };
                     self.bytes += tile.bytes;
                     let entry = Entry { tile: Arc::new(tile), used: self.frame };
@@ -407,6 +410,24 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
         Paint::By(_) => job.coloring.as_ref().map(|c| Some(&c.slots)).context("coloring"),
     };
     Ok(match k.source {
+        Source::Transcripts(review) => {
+            let index = file.transcripts.as_ref().context("transcripts")?;
+            let molecules = index.tile(k.x, k.y)?;
+            let mut bytes = 64;
+            let shape = molecules.as_ref().map(|t| {
+                let at = |axis: usize, value: f64| {
+                    let g = file.geometry;
+                    (value - g.origin_um[axis] - [k.x, k.y][axis] as f64 * g.tile_size as f64 * g.unit_um) as f32
+                };
+                let points = (0..t.genes.len()).map(|i| CellVertex {
+                    at: [at(0, t.x[i]), at(1, t.y[i])],
+                    slot: review.slot(t, i, &index.columns[review.column]),
+                }).collect::<Vec<_>>();
+                bytes += t.bytes() + size_of_val(&points[..]);
+                gpu.upload_dots(&points)
+            });
+            Tile { bytes, shape, size: [0; 2], cells: None, molecules }
+        }
         Source::Genes(_) => {
             let bins = file.set_bins(job.genes.as_ref().context("index")?, k.level, k.x, k.y)?;
             Tile {
@@ -414,6 +435,7 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
                 shape: (!bins.is_empty()).then(|| gpu.upload_bins(&bins)),
                 size: [file.geometry.tile_size; 2],
                 cells: None,
+                molecules: None,
             }
         }
         Source::Density => {
@@ -425,6 +447,7 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
                 shape: Some(gpu.upload_texture(r.width, r.height, 1, &data)),
                 size: [r.width, r.height],
                 cells: None,
+                molecules: None,
             }
         }
         Source::Image(i) => {
@@ -440,6 +463,7 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
                 shape: Some(gpu.upload_texture(r.width, r.height, channels, &data)),
                 size: [r.width, r.height],
                 cells: None,
+                molecules: None,
             }
         }
         Source::Cells(_) => {
@@ -460,6 +484,7 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
                 shape: (!lines.is_empty()).then(|| gpu.upload_segments(&lines)),
                 size: [0; 2],
                 cells: Some(batch),
+                molecules: None,
             }
         }
         Source::Fill(paint) => {
@@ -482,6 +507,7 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
                 shape: (!out.is_empty()).then(|| gpu.upload_fill(&out)),
                 size: [0; 2],
                 cells: None,
+                molecules: None,
             }
         }
         Source::Dots(paint) => {
@@ -495,6 +521,7 @@ fn load(shared: &Shared, job: &Job) -> Result<Tile> {
                 shape: (!out.is_empty()).then(|| gpu.upload_dots(&out)),
                 size: [0; 2],
                 cells: None,
+                molecules: None,
             }
         }
     })

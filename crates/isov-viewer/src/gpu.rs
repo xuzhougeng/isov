@@ -60,6 +60,7 @@ pub struct Gpu {
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white: OnceLock<wgpu::BindGroup>,
+    review: [OnceLock<wgpu::BindGroup>; 2],
 }
 
 impl Gpu {
@@ -156,6 +157,7 @@ impl Gpu {
         Self {
             sampler,
             white: OnceLock::new(),
+            review: Default::default(),
             queue: rs.queue.clone(),
             points,
             images,
@@ -201,6 +203,10 @@ impl Gpu {
     /// 全白的色表。细胞填成同一个颜色时用，颜色由 uniform 给出。
     pub fn white(&self) -> wgpu::BindGroup {
         self.white.get_or_init(|| self.upload_lut(&[[255; 4]; 256])).clone()
+    }
+
+    pub fn review_lut(&self, quality: bool) -> &wgpu::BindGroup {
+        self.review[quality as usize].get_or_init(|| self.upload_lut(&crate::review::palette(quality)))
     }
 
     /// `channels` 为 1 或 4。

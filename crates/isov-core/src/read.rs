@@ -182,6 +182,7 @@ pub struct IsovFile {
     pub genes: Vec<Gene>,
     pub images: Vec<ImageInfo>,
     pub segmentations: Vec<String>,
+    pub transcripts: Option<crate::transcripts::TranscriptIndex>,
     /// `None` 表示平台没有给出捕获点清单，空白处无法判断原因。
     pub capture: Option<CaptureLayer>,
     /// 全分辨率图像像素到微米的默认变换。
@@ -286,6 +287,8 @@ impl IsovFile {
         } else {
             Vec::new()
         };
+        let transcripts = groups.iter().any(|g| g == "transcripts")
+            .then(|| crate::transcripts::TranscriptIndex::open(&file, genes.len())).transpose()?;
         let capture = if groups.iter().any(|g| g == "capture") {
             let g = root.group("capture")?;
             let num = |k: &str| -> Result<u64> { first(&g.attr(k)?.read_numeric_as::<u64>()?) };
@@ -341,6 +344,7 @@ impl IsovFile {
             genes,
             images,
             segmentations,
+            transcripts,
             density_base,
             density_levels,
             by_name,

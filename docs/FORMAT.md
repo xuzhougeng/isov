@@ -101,6 +101,41 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 | 转录本坐标（Xenium 等） | 没有 | 单分子成像没有捕获点 |
 | CosMx 细胞矩阵（`cosmx-cells`） | 没有 | 按视野与细胞编号匹配全局中心，记录的是该中心的靶标汇总计数。没有逐分子坐标，`cell_ID=0` 的计数不写入 |
 
+## 逐分子检查
+
+`/transcripts` 是可选的附加索引，启用 `--transcript-metadata` 才会写入。每行一个分子，使用与表达相同的过滤条件
+（存在 QV 时保留 QV ≥ 20 或 QV 缺失的行）。保留同一坐标上的多个分子。表达汇总仍以 `/records` 为准，两者不能相加。
+旧读者可以忽略整个组。此索引按空间读取局部视野，与按基因读取的表达索引相互独立。
+
+| 数据集 | 内容 |
+| --- | --- |
+| `tile` | 升序 u32 Morton 编码，使用表达层的原点、格点和 tile 大小 |
+| `ptr`、`byte_ptr` | u64，均从零开始，比 tile 多一项，分别指向分子行和文本字节 |
+| `gene` | u32，指向 `/genes` 的零起始行号 |
+| `x_um`、`y_um` | f64，量化前的绝对微米坐标 |
+| `columns` | 定长 UTF-8 字符串数组。首列为 `transcript_id` 或 `molecule_id`，两者都没有时为 `source_row`，代表过滤前从 1 开始的数据行号 |
+| `text` | u8，行优先的 UTF-8 字段，每个字段以一个零字节结尾，包括空值。各 tile 内保持源行顺序 |
+
+额外字段包括 `cell_id`、`overlaps_nucleus`、`qv`、`z_location`、`nucleus_distance` 和以 `assignment_`、`meta_` 开头的列。
+后两种前缀可以重复用于不同方法或标签，列名不区分大小写。Z 和距离字段采用原表单位，当前视图投影到 XY。
+只有 QV 按连续色阶显示，核重叠按二值显示，其他单列使用可重复的分类色，精确值以悬停信息为准。
+`cell_id` 和 `assignment_*` 支持两列对比，空值为缺失，`UNASSIGNED` 为明确未分配。不会从多边形推断分子归属。
+跨表合并时应使用同一样本中唯一且稳定的分子编号，不能只用格点坐标或行序。
+
+```python
+import h5py
+
+with h5py.File("review.isov", "r") as f:
+    t = f["transcripts"]
+    names = t["columns"].asstr()[:]
+    i = 0  # 第一个有分子的 tile
+    a, b = map(int, t["ptr"][i:i+2])
+    start, end = map(int, t["byte_ptr"][i:i+2])
+    fields = t["text"][start:end].tobytes().decode("utf8").split("\0")[:-1]
+    assert len(fields) == (b - a) * len(names)
+    print(t["x_um"][a], t["y_um"][a], dict(zip(names, fields[:len(names)])))
+```
+
 ## 多套细胞边界
 
 同一张切片可以有几套细胞边界，例如平台自带的、Cellpose 的和 StarDist 的。每套是 `/segmentations` 下的一组，

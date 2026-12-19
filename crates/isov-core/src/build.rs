@@ -229,13 +229,13 @@ impl Builder {
 }
 
 /// 可增长的一维数据集，分批写入。
-struct Column<T> {
+pub(crate) struct Column<T> {
     ds: H5Dataset,
     buf: Vec<T>,
 }
 
 impl<T: H5Type> Column<T> {
-    fn create(file: &H5File, name: &str) -> Result<Self> {
+    pub(crate) fn create(file: &H5File, name: &str) -> Result<Self> {
         let ds = file
             .new_dataset::<T>()
             .shape([0u64])
@@ -246,7 +246,15 @@ impl<T: H5Type> Column<T> {
         Ok(Self { ds, buf: Vec::new() })
     }
 
-    fn push(&mut self, v: T) -> Result<()> {
+    pub(crate) fn extend(&mut self, values: &[T]) -> Result<()> where T: Copy {
+        self.buf.extend_from_slice(values);
+        if self.buf.len() >= FLUSH_RECORDS {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn push(&mut self, v: T) -> Result<()> {
         self.buf.push(v);
         if self.buf.len() >= FLUSH_RECORDS {
             self.flush()?;
@@ -262,7 +270,7 @@ impl<T: H5Type> Column<T> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<()> {
+    pub(crate) fn finish(mut self) -> Result<()> {
         self.flush()?;
         self.ds.flush()?;
         Ok(())

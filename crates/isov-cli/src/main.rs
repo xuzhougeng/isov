@@ -149,6 +149,9 @@ struct ImportArgs {
     /// Micrometers per transcript or cell center coordinate unit. Overrides the detected CosMx pixel size
     #[arg(long, value_name = "UM")]
     unit_um: Option<f64>,
+    /// Also index individual molecules with IDs, assignments and metadata (transcript tables only)
+    #[arg(long)]
+    transcript_metadata: bool,
     /// Replace the output if it exists
     #[arg(long)]
     overwrite: bool,
@@ -281,6 +284,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Import(a) => {
             let ((images, cells), metadata) = (a.layers.layers(), a.layers.metadata());
             let mut job = Job::new(a.input, a.output.clone());
+            job.transcript_metadata = a.transcript_metadata;
             (job.images, job.cells, job.metadata, job.sample) = (images, cells, metadata, a.sample);
             (job.pitch_um, job.unit_um, job.overwrite) = (a.pitch_um, a.unit_um, a.overwrite);
             let notes = isov_import::run(&job, &progress)?;
@@ -384,6 +388,7 @@ fn describe(path: &Path) -> Result<Value> {
         "genes": f.genes.len(),
         "records": f.n_records,
         "total_umi": f.total_count,
+        "transcripts": f.transcripts.as_ref().map(|t| json!({"rows": t.count(), "columns": t.columns})),
         "capture_spots": f.capture.as_ref().map(|c| capture([c.in_tissue, c.outside_tissue, c.tissue_unknown])),
         "images": images,
         "cells": cells,
