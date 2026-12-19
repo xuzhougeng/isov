@@ -2,6 +2,7 @@
 //!
 //! 新增一个平台只需要两步：在 [`detect`] 里认出它，再写一个把记录推给 `Builder` 的函数。
 
+mod atera;
 mod cosmx;
 mod folders;
 mod gef;
@@ -30,6 +31,7 @@ pub enum Platform {
     StereoGef,
     VisiumHd,
     SpotMatrix,
+    Atera,
     Transcripts,
     CosmxCells,
 }
@@ -41,6 +43,7 @@ impl Platform {
             Self::StereoGem | Self::StereoGef => "stereo-seq",
             Self::VisiumHd => "visium-hd",
             Self::SpotMatrix => "spot-matrix",
+            Self::Atera => "atera",
             Self::Transcripts => "transcripts",
             Self::CosmxCells => "cosmx-cells",
         }
@@ -52,6 +55,7 @@ impl Platform {
             Self::StereoGef => "Stereo-seq (GEF)",
             Self::VisiumHd => "Visium HD (2 µm)",
             Self::SpotMatrix => tr("矩阵 + 坐标（百创 S3000 等）", "Matrix + positions (BMK S3000, ...)"),
+            Self::Atera => "Atera (Zarr v6)",
             Self::Transcripts => tr("转录本坐标表（Xenium 等）", "Transcript table (Xenium, ...)"),
             Self::CosmxCells => tr("CosMx 细胞表达矩阵（按细胞中心显示）", "CosMx matrix at cell centers"),
         }
@@ -176,6 +180,9 @@ fn lower_name(path: &Path) -> String {
 /// 去掉所有已知扩展名的文件名。
 pub fn stem(path: &Path) -> String {
     let mut name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if name.eq_ignore_ascii_case("cells.zarr.zip") {
+        return "cells".into();
+    }
     while let Some((head, ext)) = name.rsplit_once('.') {
         let known = [
             "gz", "gem", "gef", "cellbin", "tissue", "raw", "isov", "h5", "tif", "tiff", "ome", "png", "jpg", "jpeg", "csv",
@@ -211,7 +218,13 @@ pub fn detect(path: &Path) -> Result<Detected> {
         warning: None,
     };
     let mut hit = if path.is_dir() {
-        if let Some(bin) = visium_hd::find(path) {
+        if path.join("transcripts.zarr.zip").is_file() && path.join("experiment.spatial").is_file() {
+            atera::experiment(path)?;
+            let mut d = found(Platform::Atera, path);
+            d.images.extend(exists(path, &["morphology_2d/ch0000_dapi.ome.tif"]));
+            d.cells.extend(exists(path, &["cells.zarr.zip"]));
+            Some(d)
+        } else if let Some(bin) = visium_hd::find(path) {
             let mut d = found(Platform::VisiumHd, &bin);
             if visium_hd::positions(&bin).is_none() {
                 d.warning = Some(tr(
@@ -250,7 +263,13 @@ pub fn detect(path: &Path) -> Result<Detected> {
         }
     } else {
         let name = lower_name(path);
-        if name.ends_with(".gef") {
+        if name.starts_with("atera") && name.ends_with("_outs.zip") {
+            bail!(Problem::new(
+                "atera_bundle",
+                tr("请先解压 Atera 外层 ZIP。", "Extract the outer Atera ZIP first."),
+                tr("保留内部 ZIP，选择含 experiment.spatial 的文件夹。", "Keep the inner ZIPs intact and choose the folder with experiment.spatial."),
+            ));
+        } else if name.ends_with(".gef") {
             match gef::has_expression(path)? {
                 true => Some(found(Platform::StereoGef, path)),
                 false => None,
@@ -338,8 +357,8 @@ pub fn detect(path: &Path) -> Result<Detected> {
 /// 完整导入。先写临时文件，全部成功后才改名，所以失败或取消不会留下半个文件。
 pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     let found = detect(&job.input)?;
-    if job.transcript_metadata && found.platform != Platform::Transcripts {
-        bail!("{}", tr("只有转录本坐标表支持逐分子信息", "transcript metadata requires a transcript table"));
+    if job.transcript_metadata && !matches!(found.platform, Platform::Transcripts | Platform::Atera) {
+        bail!("{}", tr("逐分子信息需要转录本坐标表或 Atera 数据", "transcript metadata requires a transcript table or Atera data"));
     }
     if job.output.exists() && !job.overwrite {
         bail!(Problem::new(
@@ -375,6 +394,7 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
         notes.extend(found.warning);
     }
     let pixel = match found.platform {
+        Platform::Atera => Some(atera::import(&found.path, &partial.0, &sample, job.transcript_metadata, progress, &mut notes)?),
         Platform::StereoGem => table::import_gem(&found.path, &partial.0, &sample, progress, &mut notes)?,
         Platform::StereoGef => gef::import(&found.path, &partial.0, &sample, progress)?,
         Platform::VisiumHd => visium_hd::import(&found.path, &partial.0, &sample, progress)?,
@@ -452,7 +472,8 @@ fn check_exists(path: &Path) -> Result<()> {
 
 /// 图层名要在开始之前检查：导入可能要几分钟，不能到最后才说重名。
 fn check_names(layers: &[Layer], existing: &[String]) -> Result<()> {
-    for (i, layer) in layers.iter().enumerate() {
+    let mut taken: std::collections::HashSet<_> = existing.iter().cloned().collect();
+    for layer in layers {
         let name = layer.name();
         if name.is_empty() || name.contains(['/', '\0']) || name == "." || name == ".." {
             bail!(Problem::new(
@@ -461,7 +482,11 @@ fn check_names(layers: &[Layer], existing: &[String]) -> Result<()> {
                 tr("名称不能为空，也不能含有斜杠", "the name must not be empty or contain a slash"),
             ));
         }
-        if existing.contains(&name) || layers[..i].iter().any(|l| l.name() == name) {
+        let mut names = vec![name.clone()];
+        if lower_name(&layer.path) == "cells.zarr.zip" {
+            names.push(format!("{name}_nuclei"));
+        }
+        if let Some(name) = names.into_iter().find(|n| !taken.insert(n.clone())) {
             bail!(Problem::new(
                 "duplicate_layer",
                 format!("{}: {name}", tr("已经有同名图层", "a layer with this name already exists")),
@@ -516,6 +541,10 @@ fn add_to(
     for layer in cells {
         let name = lower_name(&layer.path);
         let context = || layer.path.display().to_string();
+        if name == "cells.zarr.zip" {
+            atera::boundaries(file, layer, progress, notes).with_context(context)?;
+            continue;
+        }
         let placement = layer.placement.map(|p| Affine::scale_offset(p.um_per_px, p.offset_um));
         if name.ends_with(".parquet")
             && let Some(parts) = merfish::read(&layer.path, progress)

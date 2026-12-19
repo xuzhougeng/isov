@@ -20,7 +20,7 @@ Stereo-seq、Visium HD、百创 S3000、Xenium，同一种文件，同一个界�
 
 <img src="docs/images/zoom.webp" width="760" alt="从大范围一路放大到一个没有边界的 T 细胞">
 
-<sub>粉色是 T 细胞标记 CD3D + CD3E + TRAC，绿色是 EPCAM，白线是细胞边界。停下来的地方有一个 T 细胞，却没有边界。<br>本页图片都是软件的实际输出，数据是模拟的。</sub>
+<sub>粉色是 T 细胞标记 CD3D + CD3E + TRAC，绿色是 EPCAM，白线是细胞边界。停下来的地方有一个 T 细胞，却没有边界。<br>这段动画使用模拟数据。下方还有可直接拖入的 <a href="examples/atera">Atera 乳腺癌真实数据示例</a>。</sub>
 
 </div>
 
@@ -102,6 +102,7 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 | **Visium** | 含 `filtered_feature_bc_matrix` 或 `raw_feature_bc_matrix`（MTX）及 `spatial` 的目录 | 默认点间距 100 µm，直径 55 µm。单文库靶向基因表达数据还可用 `molecule_info.h5` 和 `spatial/tissue_positions.csv` |
 | **百创 S3000、DBiT、SeekSpace** | MTX、features、barcodes 及 `barcodes_pos.tsv` 或 `cell_locations.tsv`，可用 gzip 压缩 | 百创默认间距 3.5 µm。DBiT 请核对目录名中的间距，SeekSpace 请用 `--pitch-um` 指定实际间距 |
 | **Xenium** | 输出文件夹或转录本表 | 过滤 QV < 20 的转录本。有 `experiment.xenium` 时自动读取原图像素大小 |
+| **Atera** | 含 `experiment.spatial` 和 `transcripts.zarr.zip` 的 Atera Onboard Analysis 1.1.1 输出文件夹 | 只解压外层 ZIP。查看器自动预选同目录的 `cells.zarr.zip` 和 2D DAPI 图像 |
 | **CosMx** | 含全局像素坐标的单个 `*tx_file.csv` 或所在目录 | 从配置读取 `ImPixel_nm`，缺失时暂用 0.12028 µm，请核对或用 `--unit-um` 修改。轮廓和 metadata 按视野与细胞编号联合匹配 |
 | **CosMx 细胞矩阵** | 含同前缀 `*exprMat_file.csv` 和 `*metadata_file.csv` 的目录，支持 gzip | 优先使用转录本表。仅有矩阵时，在细胞中心显示各靶标的汇总计数，不提供单分子位置。无归属的 `cell_ID=0` 计数单独报告 |
 | **MERFISH** | 包含 `detected_transcripts.parquet` 或 CSV 的区域目录 | 表达投影到 XY，GeoParquet 边界按 `ZIndex` 分层，metadata 按 `EntityID` 匹配 |
@@ -113,6 +114,29 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 | 细胞 metadata | csv、tsv（可 gzip）、parquet，每行一个细胞。scanpy 的 `adata.obs.to_csv("obs.csv")` 可以直接用 |
 
 运行 `isov info 路径` 查看推荐导入命令和尺度提示。MERFISH 的边界和 metadata 一起导入时，所有 Z 层都会匹配。向现有文件追加 metadata 时，可用 `--metadata-layer "Cells Z3"` 指定某一层（假设原边界集名为 `Cells`）。
+
+### Atera WTA
+
+先用当前分支构建的查看器试试 [1.3 MB 的示例](examples/atera)。拖入 `examples/atera/Atera-Breast-FF`，
+勾选“保留转录本 ID 和归属等信息”。导入后在“转录本着色”选择 `cell_id`，在“叠加轮廓”选择 `cells_nuclei`。
+
+<img src="examples/atera/cell_id.png" width="760" alt="Atera 乳腺癌真实视野，按细胞归属为转录本着色，并叠加细胞和细胞核轮廓">
+
+<sub>数据来自 10x Genomics 的 <a href="https://www.10xgenomics.com/datasets/atera-wta-ff-human-breast-cancer">Atera WTA 新鲜冷冻人乳腺癌样本</a>，按 <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> 许可裁剪并用 iSOV 渲染。</sub>
+
+把解压后的样本目录拖入查看器即可。程序直接分块读取原始 v6 压缩包中的 Zarr v2 数组，保留
+`is_gene` 为真且 QV ≥ 20 的分子，包括未分配给细胞的分子。DAPI 像素大小取自 `experiment.spatial`。
+同一份轮廓文件会生成 `cells` 和 `cells_nuclei` 两层。勾选逐分子检查时，以网格名和过滤前从零开始的行号
+生成转录本编号。数十亿条记录的样本启用此选项可能需要数百 GB 临时空间。
+
+```sh
+isov import OUTS -o sample.isov --cells OUTS/cells.zarr.zip --image OUTS/morphology_2d/ch0000_dapi.ome.tif --transcript-metadata
+isov-viewer sample.isov --cells cells --overlay cells_nuclei --transcript-color cell_id
+```
+
+已用 [10x 新鲜冷冻乳腺癌样本](https://www.10xgenomics.com/datasets/atera-wta-ff-human-breast-cancer)的局部网格核对，整片导入仍待验证。
+安装 NumPy、imagecodecs 和 h5py，并将 `isov` 放入 PATH 后，可运行
+`python tests/interop/check_atera.py OUTS --grid 5,3` 用原始码字独立核对一个网格。
 
 ## 能做什么
 

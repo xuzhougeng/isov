@@ -1,0 +1,11 @@
+{
+  "analysis_sw_version": "atera-1.1.1.0",
+  "pixel_size": 0.21249222,
+  "num_transcripts_high_quality": 62179,
+  "example_origin_um": [
+    10000.09636542,
+    6010.12995048
+  ],
+  "example_source_grid": "5,3",
+  "example_source": "10x Genomics Atera WTA breast cancer FF, derived crop"
+}

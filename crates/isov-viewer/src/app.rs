@@ -677,16 +677,21 @@ impl Session {
         let mut add = false;
         let file = self.tiles.file();
         ui.label(RichText::new(&file.sample).strong().size(15.0));
-        let [w, h] = file.size_um().map(|v| v / 1000.0);
+        let [w, h] = file.size_um();
         let platform = match file.platform.as_str() {
             "stereo-seq" => "Stereo-seq",
             "visium-hd" => "Visium HD",
             "spot-matrix" => tr("捕获点矩阵", "Spot matrix"),
             "transcripts" => tr("转录本坐标", "Transcripts"),
+            "atera" => "Atera",
             "cosmx-cells" => tr("CosMx 细胞中心表达", "CosMx cell centers"),
             other => other,
         };
-        ui.weak(format!("{platform} · {w:.1} × {h:.1} mm"));
+        if w.min(h) < 100.0 {
+            ui.weak(format!("{platform} · {w:.1} × {h:.1} μm"));
+        } else {
+            ui.weak(format!("{platform} · {:.1} × {:.1} mm", w / 1000.0, h / 1000.0));
+        }
         ui.horizontal(|ui| {
             ui.label(tr("旋转", "Rotate")).on_hover_text(tr("也可以按住 Shift 拖动画布", "Or hold Shift and drag the canvas"));
             let drag = egui::DragValue::new(&mut self.angle).range(-180.0..=180.0).speed(0.5).max_decimals(1).suffix("°");
@@ -1608,6 +1613,46 @@ mod tests {
         assert!(!s.layers.contour && s.layers.genes[1].color == [0x10, 0x30, 0xF0]);
         drop(h);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn drop_atera_example_and_import_molecules() {
+        let _lang = language::lock_english();
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/atera/Atera-Breast-FF");
+        let root = std::env::temp_dir().join(format!("isov-atera-drop-{}", std::process::id()));
+        let dir = root.join("sample");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("morphology_2d")).unwrap();
+        for path in ["experiment.spatial", "transcripts.zarr.zip", "cells.zarr.zip", "morphology_2d/ch0000_dapi.ome.tif"] {
+            std::fs::copy(example.join(path), dir.join(path)).unwrap();
+        }
+        let mut h = Harness::builder().with_size(Vec2::new(1200., 850.)).wgpu()
+            .build_eframe(|cc| App::new(cc, Start::default()).unwrap());
+        h.input_mut().dropped_files.push(egui::DroppedFile { path: Some(dir.clone()), ..Default::default() });
+        h.step();
+        h.input_mut().dropped_files.clear();
+        h.run();
+        h.get_by_label("Recognized as Atera (Zarr v6)");
+        h.get_by_label("ch0000_dapi.ome.tif");
+        h.get_by_label("cells.zarr.zip");
+        h.get_by_label("Includes cell and nucleus outlines");
+        h.get_by_label("Keep transcript IDs and metadata").click();
+        h.run();
+        h.get_by_label("Import").click();
+        h.step();
+        settle(&mut h, "Atera example import", |a| a.session.is_some());
+        let file = h.state().session.as_ref().unwrap().tiles.file();
+        assert_eq!(file.platform, "atera");
+        assert_eq!(file.transcripts.as_ref().unwrap().count(), 62_179);
+        assert_eq!(file.total_count, 62_179);
+        assert_eq!(file.images.len(), 1);
+        assert_eq!(file.segmentations, ["cells", "cells_nuclei"]);
+        assert_eq!(file.segmentation("cells").unwrap().n_cells(), 10);
+        assert_eq!(file.segmentation("cells_nuclei").unwrap().n_cells(), 10);
+        assert_eq!(file.pixel_transform.unwrap().0[0], 0.21249222);
+        drop(h);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

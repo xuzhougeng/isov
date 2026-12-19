@@ -9,9 +9,11 @@ anyhow.workspace = true
 arrow-array = "60.2.0"
 arrow-cast = "60.2.0"
 arrow-schema = "60.2.0"
+blosc-decode = { version = "0.3.0", default-features = false, features = ["std", "zstd"] }
 csv = "1.4.0"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 geo-traits = { version = "0.3", default-features = false }
+half = "2.7.1"
 hayro-jpeg2000 = { version = "0.6.0", default-features = false, features = ["std", "simd"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png"] }
 parquet = { version = "60.2.0", default-features = false, features = ["arrow", "snap", "zstd", "flate2-zlib-rs", "lz4", "brotli"] }
@@ -23,3 +25,4 @@ serde_json = "1.0.157"
 tempfile.workspace = true
 tiff = { version = "0.11.3", features = ["zstd"] }
 wkb = "0.9.3"
+zip = { version = "4.6.1", default-features = false }
