@@ -20,7 +20,7 @@ The benchmark script and raw result are [`tests/bench/compare_real.py`](../../te
 
 ## Comparison with existing software
 
-The table distinguishes a measured result from a documented capability. A row marked **not measured** must not be read as a speed ranking. The comparison tools were not installed in this Windows run, and most of them cannot open this GEF without a conversion step.
+The table distinguishes a measured result from a documented capability. A row marked **not measured** must not be read as a speed ranking. The SpatialData Python stack is now installed and import-checked, but it has not yet been run on a matched converted dataset. Odon is downloaded but its Windows installer has not completed. Most comparison tools cannot open this GEF without a conversion step. The exact setup state is recorded in [`benchmark-tools.md`](benchmark-tools.md).
 
 | Tool or baseline | Primary storage and workflow | Same-data benchmark status | What the result can support |
 |---|---|---|---|
