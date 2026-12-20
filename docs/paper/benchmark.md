@@ -30,7 +30,7 @@ The table distinguishes a measured result from a documented capability. A row ma
 | **Odon** | Rust desktop viewer for OME-Zarr imagery and object overlays, with documented Xenium workflows | **Not measured**. Its public workflow does not document direct GEF input | A future matched OME-Zarr or Xenium viewer benchmark |
 | **Xenium Explorer** | Vendor viewer for Xenium output | **Not measured**. This Stereo-seq GEF is outside its native input workflow | A separate Xenium benchmark with the same first-view, memory and pan/zoom protocol |
 | **Loupe Browser** | Vendor viewer for supported 10x outputs | **Not measured**. This Stereo-seq GEF is outside its native input workflow | A separate Visium or Xenium benchmark |
-| **StereoMap** | Vendor viewer for Stereo-seq data | **Not measured**. GUI automation and a matched native-data protocol are still required | A same-machine GEF viewer comparison |
+| **StereoMap** | Vendor viewer for Stereo-seq data | **Installed, not measured**. Version 4.3.1.499 exits immediately with Windows code `-2147483645` on this machine | Resolve the launch/runtime issue, then run a same-machine GEF viewer comparison |
 
 The public references for the capability rows are [SpatialData](https://github.com/scverse/spatialdata), [napari-spatialdata](https://github.com/scverse/napari-spatialdata), [Odon](https://github.com/alexcoulton/odon), [Xenium Explorer](https://www.10xgenomics.com/support/software/xenium-explorer) and [Loupe Browser](https://www.10xgenomics.com/support/software/loupe-browser). These references establish documented input scope. They do not provide a same-machine performance result for this Stereo-seq GEF.
 

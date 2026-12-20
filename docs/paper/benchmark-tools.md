@@ -35,9 +35,21 @@ The official Windows release `v0.1.5` was downloaded from the [Odon GitHub relea
 
 The installer did not complete in the unattended benchmark session. Both silent argument forms tested (`/S` and Inno Setup's `/VERYSILENT`) left the process waiting and created no installation directory. The installer remains available for an interactive installation before the Odon viewer run. Odon is therefore recorded as downloaded, not installed or benchmarked.
 
-## Vendor viewers
+## StereoMap
 
-Xenium Explorer, Loupe Browser and StereoMap do not have public packages in the configured Windows package catalog. Their comparison rows remain pending a native installer or an already licensed installation. The benchmark protocol keeps these viewers separate because they use platform-specific native data.
+The [official StereoMap download page](https://www.stomics.tech/supports/software/stomics-software-download/docs/stereomap-previous-versions.html) exposes a public Windows installer for version 4.3.1.
+
+- Installer `StereoMap_4.3.1.exe`
+- Installer size `1,104,392,780` bytes
+- SHA-256 `5D7012EC710960BCF6BF4C42F9A78ED47515062B49D3F829467DC70DA08AD48A`
+- Installed version `4.3.1.499`
+- Installed directory `D:\StereoMap 4`
+
+Launching `D:\StereoMap 4\StereoMap 4.exe` exits immediately with Windows code `-2147483645` on this machine. The application is therefore installed but not benchmarked. The installer is not Authenticode-signed, so the hash and official download URL are retained as provenance.
+
+## Other vendor viewers
+
+Xenium Explorer and Loupe Browser have official download pages, but the 10x support host returned HTTP 429/403 during this run and did not expose a direct installer URL. Their comparison rows remain pending a downloaded native installer or an already licensed installation. The benchmark protocol keeps these viewers separate because they use platform-specific native data.
 
 ## Verification command
 
