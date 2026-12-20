@@ -113,6 +113,7 @@ fn atera_folder_and_molecule_review() {
     sample(dir, 4);
     let hit = detect(dir).unwrap();
     assert_eq!(hit.platform, Platform::Atera);
+    assert!(hit.warning.as_deref().is_some_and(|w| w.contains("124")));
     assert!(hit.images.is_empty());
     assert_eq!(hit.cells, [dir.join("cells.zarr.zip")]);
     let mut job = Job::new(dir.into(), dir.join("sample.isov"));

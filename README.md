@@ -131,6 +131,8 @@ original v6 archives. It keeps gene molecules (`is_gene`) with QV ≥ 20, includ
 The DAPI pixel size comes from `experiment.spatial`. One boundary archive produces two layers,
 `cells` and `cells_nuclei`. The optional molecule index uses grid and zero-based source row as the
 transcript ID. On billion-row samples the index can require hundreds of GB of temporary space.
+When Atera metadata includes its high-quality transcript count, the import dialog reports a conservative
+temporary-space estimate before you start the optional molecule index.
 
 ```sh
 isov import OUTS -o sample.isov --cells OUTS/cells.zarr.zip --image OUTS/morphology_2d/ch0000_dapi.ome.tif --transcript-metadata
@@ -163,6 +165,11 @@ Hold Space to inspect the tissue without either outline.
 enable **Keep transcript IDs and metadata**. Zoom in, select **Transcript coloring**, then hover for
 the molecule ID, gene and original values. This optional index uses extra temporary and output space.
 Reimport the original table to add it to older data. No boundary layer is required.
+
+Transcript hover queries use a small spatial index within each tile, so dense tiles do not need to scan every
+molecule. When a cell is under the pointer, **Focus cell** centers the view on its outline. Use **Save view…**
+to write the current center, scale, rotation, boundary layers, transcript coloring and visible genes to a JSON
+sidecar for a reproducible review.
 
 For a second assignment method, add an `assignment_METHOD` column to the same table. With separate
 Parquet inputs, the optional [join script](scripts/join_assignments.py) uses PyArrow and a temporary
@@ -204,6 +211,8 @@ until you close the file and are not saved in it.
 | Rotate | Enter an angle at the top left, `Shift`-drag, or rotate with two fingers |
 | Hide boundaries and colors for a moment | Hold `Space` |
 | See a cell's identifier | Point at the cell |
+| Focus the hovered cell | Click **Focus cell** |
+| Save a reproducible view | Click **Save view…** |
 
 Gene names can be pasted several at a time, separated by commas.
 

@@ -35,6 +35,14 @@ pub(super) fn experiment(dir: &Path) -> Result<Experiment> {
     Ok(e)
 }
 
+/// Approximate temporary space for the optional per-molecule review index.
+/// Atera stores several textual fields in the generic review index, so this is
+/// deliberately a lower bound rather than a promise about final file size.
+pub(super) fn review_estimate(dir: &Path) -> Result<Option<u64>> {
+    let count = experiment(dir)?.num_transcripts_high_quality;
+    Ok(count.map(|n| n.saturating_mul(62)))
+}
+
 #[derive(Deserialize)]
 struct Rna {
     major_version: u32,
