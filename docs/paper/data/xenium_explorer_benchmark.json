@@ -52,10 +52,11 @@
     "output_file": "target/real-data/xenium.isov",
     "output_bytes": 758000876,
     "output_records": 202173739,
-    "source_umi_total": 202256437,
+    "high_quality_transcript_rows": 202256437,
+    "output_record_definition": "Indexed expression records after QV >= 20 filtering and gene-position aggregation",
     "source_rows": 232650139,
     "quality_filter_note": "transcripts with QV < 20 omitted: 30393702",
-    "validation": "All 9,412 gene totals matched the imported totals, with no missing or extra transcript identifiers."
+    "validation": "All 9,412 gene totals matched the imported high-quality totals."
   },
   "limitations": [
     "Xenium Explorer process RSS was not available from the current Windows session, so no memory number is reported.",
