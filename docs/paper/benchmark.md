@@ -42,7 +42,7 @@ Xenium Explorer 4.1.1 opened the real `Xenium_Prime_Human_Lymph_Node_FFPE/experi
 
 The exact two gene queries tested in the GUI, `MALAT1` and `CD3D`, returned `Nothing matches that query`. The observation is retained because it is relevant to reproducibility. It does not establish that either gene is absent from the source data because the panel metadata and GUI search namespace may differ.
 
-The same sample imported into iSOV in 97.25 s and produced a 758,000,876-byte `.isov` file containing 202,173,739 retained transcript records. The importer omitted 30,393,702 transcripts with QV below 20. All 9,412 gene totals matched the imported totals. Xenium Explorer RSS and a cold-start time were unavailable from the current Windows session, so no memory ranking is reported. The machine-readable record is [`data/xenium_explorer_benchmark.json`](data/xenium_explorer_benchmark.json).
+The same sample imported into iSOV in 97.25 s and produced a 758,000,876-byte `.isov` file containing 202,173,739 indexed expression records. The source contained 202,256,437 transcript rows with QV ≥ 20. After gene-position aggregation, these rows occupied 202,173,739 records in the `.isov` file. The importer omitted 30,393,702 transcripts with QV below 20. All 9,412 gene totals matched the imported totals. Xenium Explorer RSS and a cold-start time were unavailable from the current Windows session, so no memory ranking is reported. The machine-readable record is [`data/xenium_explorer_benchmark.json`](data/xenium_explorer_benchmark.json).
 
 ### Odon and StereoMap checks
 
