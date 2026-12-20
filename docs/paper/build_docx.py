@@ -37,7 +37,7 @@ style("Heading 1", 14, 18, 6, bold=True, keep=True)
 style("Heading 2", 12, 12, 4, bold=True, keep=True)
 style("Caption", 9.5, 4, 14, spacing=1.15)
 doc.styles.add_style("Bibliography", 1).base_style = doc.styles["Normal"]
-style("Bibliography", 9.5, 0, 4, spacing=1.1)
+style("Bibliography", 9.5, 0, 2, spacing=1.1)
 border = doc.styles["Title"].element.pPr.find(qn("w:pBdr"))
 if border is not None: doc.styles["Title"].element.pPr.remove(border)
 
@@ -89,7 +89,7 @@ def table(lines):
     doc.add_paragraph().paragraph_format.space_after = Pt(2)
 
 
-blocks = [b for b in (here / "manuscript.md").read_text().split("\n\n") if b.strip()]
+blocks = [b for b in (here / "manuscript.md").read_text(encoding="utf-8").split("\n\n") if b.strip()]
 for b in blocks:
     b = b.strip()
     if b.startswith("# "): write(doc.add_paragraph(style="Title"), b[2:]); doc.core_properties.title = b[2:]
