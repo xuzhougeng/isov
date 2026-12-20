@@ -49,7 +49,7 @@ Launching `D:\StereoMap 4\StereoMap 4.exe` exits immediately with Windows code `
 
 ## Other vendor viewers
 
-Xenium Explorer and Loupe Browser have official download pages, but the 10x support host returned HTTP 429/403 during this run and did not expose a direct installer URL. Their comparison rows remain pending a downloaded native installer or an already licensed installation. The benchmark protocol keeps these viewers separate because they use platform-specific native data.
+Xenium Explorer and Loupe Browser have official [Xenium Explorer downloads](https://www.10xgenomics.com/support/software/xenium-explorer/downloads) and [Loupe Browser downloads](https://www.10xgenomics.com/support/software/loupe-browser/downloads) pages. Both pages redirect to a 10x end-user license agreement before exposing an installer. The 10x host also returned HTTP 429/403 to direct retrieval during this run. I did not accept the agreement automatically. Their comparison rows remain pending a downloaded native installer or an already licensed installation. The benchmark protocol keeps these viewers separate because they use platform-specific native data.
 
 ## Verification command
 
