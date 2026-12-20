@@ -28,13 +28,21 @@ The table distinguishes a measured result from a documented capability. A row ma
 | **GEF / direct GEF reader** | Stereo-seq GEF HDF5. The measured baseline reads a complete gene slice with `h5py`, then filters coordinates | **Measured**. Same real GEF, same 48 ROIs, same Python/HDF5 stack | A controlled storage-layout baseline, rather than a GUI benchmark |
 | **SpatialData + napari-spatialdata** | Python framework and napari plugin built around SpatialData and OME-NGFF, with GeoJSON and Parquet elements | **Not measured**. The required stack was not installed and direct GEF input is not part of this run | A future conversion benchmark covering import, peak memory, first view and ROI latency |
 | **Odon** | Rust desktop viewer for OME-Zarr imagery and object overlays, with documented Xenium workflows | **Not measured**. Its public workflow does not document direct GEF input | A future matched OME-Zarr or Xenium viewer benchmark |
-| **Xenium Explorer** | Vendor viewer for Xenium output | **Not measured**. This Stereo-seq GEF is outside its native input workflow | A separate Xenium benchmark with the same first-view, memory and pan/zoom protocol |
-| **Loupe Browser** | Vendor viewer for supported 10x outputs | **Not measured**. This Stereo-seq GEF is outside its native input workflow | A separate Visium or Xenium benchmark |
+| **Xenium Explorer** | Vendor viewer for Xenium output | **Partially measured** on the real Xenium lymph-node sample. The panel and rendered layers were verified, and one warm recent-file reopen was 375 ms. | Native Xenium GUI behavior on this machine. RSS, cold start and frame-rate measurements remain unavailable |
+| **Loupe Browser** | Vendor viewer for supported 10x outputs | **Excluded by scope** | No Loupe result is included in this benchmark |
 | **StereoMap** | Vendor viewer for Stereo-seq data | **Installed, not measured**. Version 4.3.1.499 exits immediately with Windows code `-2147483645` on this machine | Resolve the launch/runtime issue, then run a same-machine GEF viewer comparison |
 
 The public references for the capability rows are [SpatialData](https://github.com/scverse/spatialdata), [napari-spatialdata](https://github.com/scverse/napari-spatialdata), [Odon](https://github.com/alexcoulton/odon), [Xenium Explorer](https://www.10xgenomics.com/support/software/xenium-explorer) and [Loupe Browser](https://www.10xgenomics.com/support/software/loupe-browser). These references establish documented input scope. They do not provide a same-machine performance result for this Stereo-seq GEF.
 
 The table is also available as a machine-readable [CSV](data/benchmark_matrix.csv) for manuscript tables and downstream analysis.
+
+### Real Xenium viewer check
+
+Xenium Explorer 4.1.1 opened the real `Xenium_Prime_Human_Lymph_Node_FFPE/experiment.xenium` sample. The sample is a 708,983-cell Human Lymph Node Reactive FFPE region with 4,624 targets in the Xenium Human 5K Preview Panel. Images and cell boundaries rendered, and the Transcripts panel reported all 4,624 panel genes. A single warm recent-file reopen became visible in 375 ms after relaunching the application. This is a user-interface observation, not a cold-start average.
+
+The exact two gene queries tested in the GUI, `MALAT1` and `CD3D`, returned `Nothing matches that query`. The observation is retained because it is relevant to reproducibility. It does not establish that either gene is absent from the source data because the panel metadata and GUI search namespace may differ.
+
+The same sample imported into iSOV in 97.25 s and produced a 758,000,876-byte `.isov` file containing 202,173,739 retained transcript records. The importer omitted 30,393,702 transcripts with QV below 20. All 9,412 gene totals matched the imported totals. Xenium Explorer RSS and a cold-start time were unavailable from the current Windows session, so no memory ranking is reported. The machine-readable record is [`data/xenium_explorer_benchmark.json`](data/xenium_explorer_benchmark.json).
 
 ### Reproducible cross-tool protocol
 

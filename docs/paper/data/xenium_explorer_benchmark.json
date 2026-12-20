@@ -1,0 +1,65 @@
+{
+  "benchmark_date": "2026-12-20",
+  "machine": {
+    "os": "Windows 11",
+    "cpu": "Intel Core i9-13900K",
+    "logical_processors": 32,
+    "cache_note": "The Xenium Explorer timing is a single warm recent-file reopen. It is not a cold-cache measurement or a repeated mean."
+  },
+  "software": {
+    "name": "Xenium Explorer",
+    "version": "4.1.1",
+    "install_path": "D:\\Program Files\\Xenium Explorer 4",
+    "native_input": "experiment.xenium"
+  },
+  "dataset": {
+    "path": "D:\\BaiduNetdiskDownload\\example-data\\Xenium_Prime_Human_Lymph_Node_FFPE",
+    "run_name": "Human FFPE 5K Preview",
+    "region_name": "Human Lymph Node Reactive (FFPE)",
+    "preservation_method": "FFPE",
+    "cells": 708983,
+    "panel_name": "Xenium Human 5K Preview Panel",
+    "panel_targets": 4624,
+    "transcripts_per_cell": 255,
+    "files": {
+      "morphology.ome.tif": 8627385331,
+      "transcripts.parquet": 2981130448,
+      "transcripts.zarr.zip": 4933336979,
+      "cells.zarr.zip": 508552384,
+      "cell_feature_matrix.h5": 206940548,
+      "experiment.xenium": 2326
+    }
+  },
+  "xenium_explorer": {
+    "opened_real_sample": true,
+    "images_layer_rendered": true,
+    "cells_layer_rendered": true,
+    "transcripts_panel_opened": true,
+    "transcripts_panel_gene_count": 4624,
+    "warm_recent_file_reopen_ms": 375,
+    "warm_recent_file_reopen_repetitions": 1,
+    "process_memory_mb": null,
+    "cold_start_ms": null,
+    "gene_search_checks": [
+      {"query": "MALAT1", "result": "Nothing matches that query"},
+      {"query": "CD3D", "result": "Nothing matches that query"}
+    ],
+    "search_note": "The panel metadata exposes 4,624 targets, but these two exact queries did not match in the GUI. This is recorded as an observed search result, not as evidence that the genes are absent from the underlying files."
+  },
+  "isov_import": {
+    "command_input": "Xenium_Prime_Human_Lymph_Node_FFPE",
+    "import_seconds": 97.25,
+    "output_file": "target/real-data/xenium.isov",
+    "output_bytes": 758000876,
+    "output_records": 202173739,
+    "source_umi_total": 202256437,
+    "source_rows": 232650139,
+    "quality_filter_note": "transcripts with QV < 20 omitted: 30393702",
+    "validation": "All 9,412 gene totals matched the imported totals, with no missing or extra transcript identifiers."
+  },
+  "limitations": [
+    "Xenium Explorer process RSS was not available from the current Windows session, so no memory number is reported.",
+    "The 375 ms timing starts at the relaunch action after Exit and ends when the recent sample window is visible. It does not include a cold disk read.",
+    "The GUI checks were performed on one real Xenium sample and one software version."
+  ]
+}

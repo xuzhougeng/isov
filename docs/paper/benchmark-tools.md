@@ -49,7 +49,9 @@ Launching `D:\StereoMap 4\StereoMap 4.exe` exits immediately with Windows code `
 
 ## Other vendor viewers
 
-Xenium Explorer and Loupe Browser have official [Xenium Explorer downloads](https://www.10xgenomics.com/support/software/xenium-explorer/downloads) and [Loupe Browser downloads](https://www.10xgenomics.com/support/software/loupe-browser/downloads) pages. Both pages redirect to a 10x end-user license agreement before exposing an installer. The 10x host also returned HTTP 429/403 to direct retrieval during this run. I did not accept the agreement automatically. Their comparison rows remain pending a downloaded native installer or an already licensed installation. The benchmark protocol keeps these viewers separate because they use platform-specific native data.
+Xenium Explorer 4.1.1 is installed at `D:\Program Files\Xenium Explorer 4` and was exercised with the real Xenium sample. It rendered the Images and Cells layers and exposed 4,624 genes in the Transcripts panel. A single warm recent-file reopen was visible in 375 ms. The process RSS could not be read from the current Windows session, so memory and cold-start values remain unreported. The full observation is in [`data/xenium_explorer_benchmark.json`](data/xenium_explorer_benchmark.json).
+
+Loupe Browser is intentionally excluded from this comparison, per the benchmark scope. The benchmark protocol keeps vendor viewers separate because they use platform-specific native data.
 
 ## Verification command
 
