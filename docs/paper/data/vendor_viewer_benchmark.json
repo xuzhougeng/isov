@@ -1,0 +1,54 @@
+{
+  "benchmark_date": "2026-12-20",
+  "machine": {
+    "os": "Windows 11",
+    "cpu": "Intel Core i9-13900K",
+    "logical_processors": 32,
+    "memory_note": "Viewer process RSS was not available from the current Windows session."
+  },
+  "stereo_map": {
+    "name": "StereoMap",
+    "version": "4.3.1.499",
+    "install_path": "D:\\StereoMap 4",
+    "input": "D:\\BaiduNetdiskDownload\\example-data\\Stereo-seq_Mouse_Small_Intestine_Omini_FFPE\\tissue.gef",
+    "input_bytes": 7876171796,
+    "launch_success": true,
+    "visual_shell_ms": 1334,
+    "data_and_heatmap_verified_ms_upper_bound": 6334,
+    "repetitions": 1,
+    "rendered": true,
+    "observed_layers": ["Bin layer: Heatmap - bin 50"],
+    "observed_gene_table": {
+      "mt-Co1": {"mids": 3852451, "e10": 19.48},
+      "mt-Co3": {"mids": 2442257, "e10": 18.78},
+      "Malat1": {"mids": 491933, "e10": 18.63}
+    },
+    "dataset_info_note": "The raw GEF opened, but Dataset info reported no information from a .stereo file.",
+    "memory_mb": null,
+    "cold_start_ms": null
+  },
+  "odon": {
+    "name": "Odon",
+    "version": "0.1.5",
+    "install_path": "C:\\Program Files\\Odon\\odon.exe",
+    "input": "D:\\BaiduNetdiskDownload\\example-data\\Xenium_Prime_Human_Lymph_Node_FFPE",
+    "folder_registration_ms": 2227,
+    "registered_rois": ["cell_groups", "cells.zarr", "transcripts.zarr"],
+    "roi_count_after_registration": 3,
+    "open_checks": [
+      {"roi": "cell_groups", "elapsed_ms": 3242, "result": "failed", "error": "no multiscales found in dataset attributes"},
+      {"roi": "cells.zarr", "elapsed_ms": 5240, "result": "failed", "error": "no multiscales found in dataset attributes"},
+      {"roi": "transcripts.zarr", "elapsed_ms": 3251, "result": "failed", "error": "no multiscales found in dataset attributes"},
+      {"roi": "morphology.ome.tif", "elapsed_ms": 6414, "result": "failed", "error": "could not find OME plane Z=0, T=0 in TIFF IFD groups"}
+    ],
+    "segmentation_search_root_ms": 3224,
+    "geoparquet_files_detected": 0,
+    "memory_mb": null,
+    "interpretation": "Odon installed and responsive, but this native Xenium folder did not open in the tested workflow. The errors are input-layout compatibility results, not a speed ranking."
+  },
+  "limitations": [
+    "StereoMap timings are one GUI run and separate the visual shell from the verified heatmap state.",
+    "Odon timings include folder registration and failed open attempts. No successful Odon view was available for FPS or RSS measurement.",
+    "No process memory value is reported because the native viewer processes were not visible to the current PowerShell session."
+  ]
+}
