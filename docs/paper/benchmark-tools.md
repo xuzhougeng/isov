@@ -33,7 +33,7 @@ The official Windows release `v0.1.5` was downloaded from the [Odon GitHub relea
 - SHA-256 `FDD9508487273C7CE8176D84FF94F17FA227A8C62D13168E74B0576D2F948DF1`
 - Local download directory `dist/benchmark-tools/`
 
-The installer did not complete in the unattended benchmark session. Both silent argument forms tested (`/S` and Inno Setup's `/VERYSILENT`) left the process waiting and created no installation directory. The installer remains available for an interactive installation before the Odon viewer run. Odon is therefore recorded as downloaded, not installed or benchmarked.
+Odon 0.1.5 is installed at `C:\Program Files\Odon\odon.exe` and was launched successfully. Adding the real Xenium folder registered three Zarr ROIs. The three Zarr open attempts reported `no multiscales found in dataset attributes`; the morphology TIFF attempt reported a missing OME plane. No successful Odon view was available for an FPS or memory comparison. These errors are retained as native-input compatibility results in [`data/vendor_viewer_benchmark.json`](data/vendor_viewer_benchmark.json).
 
 ## StereoMap
 
@@ -45,7 +45,7 @@ The [official StereoMap download page](https://www.stomics.tech/supports/softwar
 - Installed version `4.3.1.499`
 - Installed directory `D:\StereoMap 4`
 
-Launching `D:\StereoMap 4\StereoMap 4.exe` exits immediately with Windows code `-2147483645` on this machine. The application is therefore installed but not benchmarked. The installer is not Authenticode-signed, so the hash and official download URL are retained as provenance.
+`D:\StereoMap 4\StereoMap 4.exe` now launches successfully. The real `tissue.gef` opened in Visual Explore. The visual shell appeared in 1.334 s, and the tissue heatmap and gene table were verified by 6.334 s in one run. The raw GEF has no `.stereo` metadata, so Dataset info reported no information from a `.stereo` file. RSS, cold start and FPS were not measured. The installer is not Authenticode-signed, so the hash and official download URL remain retained as provenance.
 
 ## Other vendor viewers
 

@@ -20,17 +20,17 @@ The benchmark script and raw result are [`tests/bench/compare_real.py`](../../te
 
 ## Comparison with existing software
 
-The table distinguishes a measured result from a documented capability. A row marked **not measured** must not be read as a speed ranking. The SpatialData Python stack is now installed and import-checked, but it has not yet been run on a matched converted dataset. Odon is downloaded but its Windows installer has not completed. Most comparison tools cannot open this GEF without a conversion step. The exact setup state is recorded in [`benchmark-tools.md`](benchmark-tools.md).
+The table distinguishes a measured result from a documented capability. A row marked **not measured** must not be read as a speed ranking. The SpatialData Python stack is installed and import-checked, but it has not yet been run on a matched converted dataset. Odon and StereoMap are installed and were exercised with the real Xenium folder and Stereo-seq GEF respectively. Most comparison tools cannot open this GEF without a conversion step. The exact setup state is recorded in [`benchmark-tools.md`](benchmark-tools.md).
 
 | Tool or baseline | Primary storage and workflow | Same-data benchmark status | What the result can support |
 |---|---|---|---|
 | **iSOV** | Native `.isov` HDF5 after importing GEF, GEM, Visium HD, Xenium, Atera or transcript tables. Desktop review of expression, stains, segmentation and optional molecule metadata | **Measured**. 22.12 s import, 399.7 MB import peak, 372.4 MB file, 211 ms first settled 1,000 µm view, and indexed ROI reads above | Real-data import, storage, and indexed access on this machine |
 | **GEF / direct GEF reader** | Stereo-seq GEF HDF5. The measured baseline reads a complete gene slice with `h5py`, then filters coordinates | **Measured**. Same real GEF, same 48 ROIs, same Python/HDF5 stack | A controlled storage-layout baseline, rather than a GUI benchmark |
-| **SpatialData + napari-spatialdata** | Python framework and napari plugin built around SpatialData and OME-NGFF, with GeoJSON and Parquet elements | **Not measured**. The required stack was not installed and direct GEF input is not part of this run | A future conversion benchmark covering import, peak memory, first view and ROI latency |
-| **Odon** | Rust desktop viewer for OME-Zarr imagery and object overlays, with documented Xenium workflows | **Not measured**. Its public workflow does not document direct GEF input | A future matched OME-Zarr or Xenium viewer benchmark |
+| **SpatialData + napari-spatialdata** | Python framework and napari plugin built around SpatialData and OME-NGFF, with GeoJSON and Parquet elements | **Not measured**. The stack is installed and import-checked, but a matched conversion was not run and direct GEF input is not part of this run | A future conversion benchmark covering import, peak memory, first view and ROI latency |
+| **Odon** | Rust desktop viewer for OME-Zarr imagery and object overlays, with documented Xenium workflows | **Compatibility check measured**. The Xenium folder registered three Zarr ROIs, but each Zarr open reported missing `multiscales`; the morphology TIFF reported a missing OME plane. | Odon was installed and responsive. No successful view was available for FPS or speed ranking |
 | **Xenium Explorer** | Vendor viewer for Xenium output | **Partially measured** on the real Xenium lymph-node sample. The panel and rendered layers were verified, and one warm recent-file reopen was 375 ms. | Native Xenium GUI behavior on this machine. RSS, cold start and frame-rate measurements remain unavailable |
 | **Loupe Browser** | Vendor viewer for supported 10x outputs | **Excluded by scope** | No Loupe result is included in this benchmark |
-| **StereoMap** | Vendor viewer for Stereo-seq data | **Installed, not measured**. Version 4.3.1.499 exits immediately with Windows code `-2147483645` on this machine | Resolve the launch/runtime issue, then run a same-machine GEF viewer comparison |
+| **StereoMap** | Vendor viewer for Stereo-seq data | **Measured** on `tissue.gef`. The visual shell appeared in 1.334 s and the tissue heatmap plus gene table were verified by 6.334 s in one run | Real Stereo-seq GUI loading and rendering on this machine. RSS, cold start and FPS remain unreported |
 
 The public references for the capability rows are [SpatialData](https://github.com/scverse/spatialdata), [napari-spatialdata](https://github.com/scverse/napari-spatialdata), [Odon](https://github.com/alexcoulton/odon), [Xenium Explorer](https://www.10xgenomics.com/support/software/xenium-explorer) and [Loupe Browser](https://www.10xgenomics.com/support/software/loupe-browser). These references establish documented input scope. They do not provide a same-machine performance result for this Stereo-seq GEF.
 
@@ -43,6 +43,12 @@ Xenium Explorer 4.1.1 opened the real `Xenium_Prime_Human_Lymph_Node_FFPE/experi
 The exact two gene queries tested in the GUI, `MALAT1` and `CD3D`, returned `Nothing matches that query`. The observation is retained because it is relevant to reproducibility. It does not establish that either gene is absent from the source data because the panel metadata and GUI search namespace may differ.
 
 The same sample imported into iSOV in 97.25 s and produced a 758,000,876-byte `.isov` file containing 202,173,739 retained transcript records. The importer omitted 30,393,702 transcripts with QV below 20. All 9,412 gene totals matched the imported totals. Xenium Explorer RSS and a cold-start time were unavailable from the current Windows session, so no memory ranking is reported. The machine-readable record is [`data/xenium_explorer_benchmark.json`](data/xenium_explorer_benchmark.json).
+
+### Odon and StereoMap checks
+
+StereoMap 4.3.1.499 opened the real 7.876 GB Stereo-seq `tissue.gef`. The visual shell appeared in 1.334 s after confirming the file, and the spatial heatmap and gene table were visible by 6.334 s. The table exposed `mt-Co1`, `mt-Co3`, `Malat1` and other genes with their MIDs and E10 values. Because the input was a raw GEF, its Dataset info panel reported no `.stereo` metadata. This is a single GUI run and does not include RSS or frame-rate sampling.
+
+Odon 0.1.5 registered the real Xenium directory as three Zarr ROIs named `cell_groups`, `cells.zarr` and `transcripts.zarr`. Opening each ROI reported `no multiscales found in dataset attributes`. Opening `morphology.ome.tif` reported `could not find OME plane Z=0, T=0 in TIFF IFD groups`. Odon therefore supplies a useful compatibility finding for this native sample, while no successful view was available for a performance comparison. The complete record is [`data/vendor_viewer_benchmark.json`](data/vendor_viewer_benchmark.json).
 
 ### Reproducible cross-tool protocol
 
