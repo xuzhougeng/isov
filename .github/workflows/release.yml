@@ -56,7 +56,7 @@ jobs:
 
   macos:
     name: macOS package
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Check out source
         uses: actions/checkout@v4
