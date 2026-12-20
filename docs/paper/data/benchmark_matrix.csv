@@ -3,6 +3,6 @@ iSOV,"Native .isov HDF5 after import from GEF, GEM, Visium HD, Xenium, Atera or 
 GEF,"Stereo-seq GEF HDF5 with direct h5py gene-slice reads","Same real GEF and same 48 ROIs",yes,"Controlled storage-layout baseline, not a GUI benchmark"
 "SpatialData + napari-spatialdata","SpatialData and OME-NGFF with GeoJSON and Parquet elements","Not run in this Windows benchmark",no,"Requires a matched conversion and the same import, memory, view and ROI protocol"
 Odon,"OME-Zarr imagery, object overlays and selected Xenium workflows","Not run in this Windows benchmark",no,"Requires a matched OME-Zarr or Xenium sample"
-"Xenium Explorer","Xenium output","Not run because the benchmark sample is Stereo-seq GEF",no,"Requires a matched Xenium sample"
+"Xenium Explorer","Xenium output","Real Xenium sample opened and rendered; see xenium_explorer_benchmark.json",partial,"4,624-gene panel recognized and one warm recent-file reopen measured; RSS and cold start not reported"
 "Loupe Browser","Supported 10x outputs","Not run because the benchmark sample is Stereo-seq GEF",no,"Requires a matched Visium or Xenium sample"
 StereoMap,"Stereo-seq data","Not run in this Windows benchmark",no,"Requires GUI automation and a matched native-data protocol"
