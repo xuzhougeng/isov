@@ -234,6 +234,8 @@ Windows 的 zip 里带有 `isov.exe`；macOS 的安装镜像里没有 `isov`，�
 
 ## 性能
 
+真实数据的比较结果和同类工具能力表见 [benchmark 报告](docs/paper/benchmark.md)。
+
 模拟的 1 cm² Stereo-seq 芯片，20000 × 20000 个点，25000 个基因。Apple M6，24 GB 内存，文件已在系统缓存里。
 
 | | 3.03 亿条记录 | 9.58 亿条记录 |

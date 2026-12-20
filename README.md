@@ -249,6 +249,8 @@ The Windows zip includes `isov.exe`. The macOS disk image does not include `isov
 
 ## Performance
 
+The real-data comparison and capability matrix are in the [benchmark report](docs/paper/benchmark.md).
+
 A simulated 1 cm² Stereo-seq chip with 20,000 × 20,000 spots and 25,000 genes, on an Apple M6 with 24 GB of memory. Files were in the system cache.
 
 | | 303 million records | 958 million records |

@@ -1,0 +1,25 @@
+{
+  "date": "2026-12-20",
+  "platform": "Windows 11",
+  "processor": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "logical_processors": 32,
+  "dataset": {
+    "source": "Stereo-seq mouse small intestine example",
+    "gef_bytes": 7876171796,
+    "records": 143677440,
+    "genes": 28343,
+    "total_umi": 152744747
+  },
+  "import": {
+    "seconds": 22.12,
+    "peak_working_set_mb": 399.7,
+    "isov_bytes": 372362732
+  },
+  "viewer": {
+    "settled_ms": 211,
+    "peak_working_set_mb": 342.6,
+    "view_size_um": 1000,
+    "genes": ["mt-Co1", "Vil1", "Fut8"]
+  },
+  "cache_note": "The operating-system file cache was not flushed between runs."
+}
