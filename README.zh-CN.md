@@ -73,9 +73,6 @@ iSOV 只做这一件事：把证据快速、如实地摆在一起，由你来判
 
 界面有中文和英文，默认跟随系统语言，可以在窗口上方随时切换。
 
-> [!NOTE]
-> 标记组、细胞 metadata 着色、旋转、多套边界切换、自选颜色、隐藏基因和在窗口里切换语言是 v0.1.0 之后加入的，现有安装包里还没有，需要[从源码构建](#从源码构建)。
-
 <details>
 <summary><b>手边没有数据？生成一份模拟数据试试</b></summary>
 
@@ -117,7 +114,7 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 
 ### Atera WTA
 
-先用当前分支构建的查看器试试 [1.3 MB 的示例](examples/atera)。拖入 `examples/atera/Atera-Breast-FF`，
+用 0.2.0 安装包或本次代码构建的查看器试试 [1.3 MB 的示例](examples/atera)。拖入 `examples/atera/Atera-Breast-FF`，
 勾选“保留转录本 ID 和归属等信息”。导入后在“转录本着色”选择 `cell_id`，在“叠加轮廓”选择 `cells_nuclei`。
 
 <img src="examples/atera/cell_id.png" width="760" alt="Atera 乳腺癌真实视野，按细胞归属为转录本着色，并叠加细胞和细胞核轮廓">

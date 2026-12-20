@@ -74,9 +74,6 @@ The packages are not code-signed yet, so you have to allow the app once:
 
 The interface is in English or Chinese. It follows your system language, and you can switch it at the top of the window.
 
-> [!NOTE]
-> Marker sets, coloring by cell metadata, rotation, switching between several segmentations, custom colors, hiding a gene and switching the language in the window were added after v0.1.0. They are not in the current packages yet; [build from source](#build-from-source) to use them.
-
 <details>
 <summary><b>No data at hand? Generate a simulated sample</b></summary>
 
@@ -118,7 +115,7 @@ Run `isov info PATH` for the suggested import command and any scale warnings. Fo
 
 ### Atera WTA
 
-Try the [1.3 MB sample folder](examples/atera) with a build from this branch. Drop
+Try the [1.3 MB sample folder](examples/atera) with the 0.2.0 package or a build from this checkout. Drop
 `examples/atera/Atera-Breast-FF` into the viewer and enable **Keep transcript IDs and metadata**.
 Select `cell_id` for transcript coloring and `cells_nuclei` as the overlay.
 
