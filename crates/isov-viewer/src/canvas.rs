@@ -129,7 +129,7 @@ pub struct Layers {
 impl Layers {
     /// 背景是不是浅色的彩色染色（H&E）。
     fn bright(&self, file: &IsovFile) -> bool {
-        self.image.is_some_and(|i| file.images[i as usize].channels == 3) && self.image_opacity > 0.4
+        self.image.is_some_and(|i| display::bright(file.images[i as usize].channels, self.image_opacity))
     }
 
     /// “填充”的开关。选了 metadata 时管的是它的颜色，取消后单色填充仍是原来的状态。
@@ -141,7 +141,7 @@ impl Layers {
     pub fn cell_color(&self, layer: u32, file: &IsovFile) -> [u8; 3] {
         self.cell_colors[layer as usize].unwrap_or_else(|| {
             if self.overlay == Some(layer) {
-                display::PALETTE[2]
+                display::OVERLAY
             } else {
                 display::cell_color(self.bright(file))
             }

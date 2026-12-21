@@ -50,6 +50,17 @@ pub fn cell_color(bright: bool) -> [u8; 3] {
     if bright { [0x14, 0x14, 0x1F] } else { [0xFF; 3] }
 }
 
+/// 染色图的默认不透明度。
+pub const IMAGE_OPACITY: f32 = 0.8;
+
+/// 背景是不是浅色的彩色染色（H&E）。画得很淡时仍算深色背景。
+pub fn bright(channels: u32, opacity: f32) -> bool {
+    channels == 3 && opacity > 0.4
+}
+
+/// 叠加的第二套轮廓没有指定颜色时用的颜色。
+pub const OVERLAY: [u8; 3] = PALETTE[2];
+
 /// 细胞轮廓和填充的默认不透明度。填充要透出下面的染色。
 pub const CONTOUR_OPACITY: f32 = 0.85;
 pub const MASK_OPACITY: f32 = 0.5;

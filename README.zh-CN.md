@@ -156,8 +156,7 @@ isov-viewer sample.isov --cells cells --overlay cells_nuclei --transcript-color 
 旧文件需要从原表重新导入才能补全分子信息。
 
 每个转录本瓦片内都有小型空间索引，密集区域悬停时无需扫描整块分子。指针放在细胞上后，点击“聚焦细胞”
-即可把视野移到该细胞。点击“保存视野…”可将中心、视野大小、旋转角度、边界图层、转录本着色和可见基因
-保存为 JSON，方便用相同设置复现检查。
+即可把视野移到该细胞。
 
 同一张表中可以加入多套 `assignment_方法名` 列。若外部方法单独提供 Parquet 表，可用[合并脚本](scripts/join_assignments.py)
 按唯一的 `transcript_id` 匹配。脚本使用 PyArrow 和磁盘上的临时 SQLite 数据库，方法表另需 `cell_id`。
@@ -176,10 +175,14 @@ isov-viewer review.isov --transcript-color cell_id --compare-assignment assignme
 **暂时不看某个基因。** 点基因或标记组前的眼睛按钮，或点它的名称，就会从画面上隐藏；再点恢复，颜色和基因都还在。
 
 **自选颜色。** 点基因或边界旁的圆点，从调色板选，或输入颜色代码（如 `#FF8800`）。
-颜色和显示方式只在这次打开期间有效，不写进文件。
+颜色和显示方式不写进数据文件；想留住它们，就保存视野。
 
 **标记组。** 单个基因太稀疏时，把几个 marker 合成一个颜色，同一位置的 UMI 相加。
-点“新建标记组…”，或在基因框里输入 `小胶质细胞: Csf1r, Cx3cr1, Tmem119`。标记组只在这次打开期间有效，不写进文件。
+点“新建标记组…”，或在基因框里输入 `小胶质细胞: Csf1r, Cx3cr1, Tmem119`。标记组不写进数据文件；想留住它们，就保存视野。
+
+**保存视野，以后再回来。** 点“保存视野…”，位置、旋转角度、基因、标记组、颜色、图层和 metadata 着色会存成一个很小的
+JSON 文件。用“打开…”或拖入窗口，就回到同一个画面。要把发现交给别人，把 JSON 和 `.isov` 文件一起发过去即可：
+原来的路径不在时，会找 JSON 旁边的同名数据文件。`isov render --view isov-view.json -o view.png` 不开界面也能画出来。
 
 **旋转切片。** 转到你习惯的方向。只影响显示，坐标始终是文件里的微米。
 
@@ -194,7 +197,8 @@ isov-viewer review.isov --transcript-color cell_id --compare-assignment assignme
 | 临时隐藏边界和着色 | 按住 `空格` |
 | 查看细胞编号 | 指针移到细胞上 |
 | 聚焦当前细胞 | 点击“聚焦细胞” |
-| 保存可复现视野 | 点击“保存视野…” |
+| 保存视野 | 点击“保存视野…” |
+| 回到保存的视野 | 打开那个 JSON 文件，或拖入窗口 |
 
 基因名可以用逗号分隔，一次粘贴多个。
 
@@ -216,6 +220,9 @@ isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 # 加入几种软件的分割结果，各起一个名字；再挑一套，指定颜色和画法
 isov add s.isov --cells Cellpose=run1/mask.tif --cells StarDist=run2/mask.tif
 isov render s.isov --genes CD3D --colors '#FF8800' --cells StarDist --cells-style both --cells-color '#FFFF00' -o stardist.png
+
+# 按一列 metadata 给细胞着色，并转动切片；结果里列出每一类的颜色
+isov render s.isov --color-by cell_type --rotate 30 -o types.png
 ```
 
 让 agent 找出可疑位置，再把同一处交给人判断：
@@ -224,8 +231,17 @@ isov render s.isov --genes CD3D --colors '#FF8800' --cells StarDist --cells-styl
 isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
 ```
 
+反过来也可以：人用“保存视野…”存下的画面能直接画成图，脚本也能写出视野交给人打开。
+字段见[格式规范](docs/FORMAT.md#保存的视野)。
+
+```bash
+isov render --view isov-view.json -o view.png
+isov-viewer isov-view.json
+```
+
 还有 `query`（表达记录）、`cells`（轮廓和 metadata）、`genes`（查基因名）、`add`（追加图层）。
-界面接受同样的 `--markers`、`--colors`、`--cells`、`--cells-style` 和 `--cells-color`，另有 `--color-by 列名` 和 `--rotate 角度`；`isov render` 暂时不画 metadata 着色，也不旋转。
+界面接受同样的 `--markers`、`--colors`、`--cells`、`--overlay`、`--cells-style`、`--cells-color`、`--color-by` 和 `--rotate`。
+`isov render` 不画单个转录本，也不画全部基因的总表达；视野里有这些内容时，结果的 `notes` 会说明。
 
 Windows 的 zip 里带有 `isov.exe`；macOS 的安装镜像里没有 `isov`，需要从源码构建。
 

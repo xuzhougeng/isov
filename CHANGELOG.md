@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Saved views can be opened again. **Save view…** used to write a JSON file that nothing could read. Open it, drop it into the window, or pass it to `isov-viewer`. A view now also keeps marker set names, colors, hidden genes, the stain settings, boundary style, metadata coloring and assignment comparison. Views saved by 0.2.0 still open.
+- `isov render --view JSON` draws a saved view.
+- `isov render` can rotate (`--rotate`), color cells by metadata (`--color-by`) and draw a second outline (`--overlay`).
+- `isov render` now draws genes above cell outlines and keeps white outlines on a faint color stain, as the viewer does.
+- A view that could not be written is reported instead of being ignored.
+
 ## 0.2.0 — 2026-12-20
 
 This release brings the current viewer and importer work into the distributable packages.

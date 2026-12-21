@@ -1961,6 +1961,8 @@ dependencies = [
  "anyhow",
  "rayon",
  "rust-hdf5",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -2005,7 +2007,6 @@ dependencies = [
  "isov-core",
  "isov-import",
  "rfd",
- "serde_json",
  "sys-locale",
 ]
 

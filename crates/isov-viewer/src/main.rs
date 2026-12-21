@@ -24,7 +24,8 @@ USAGE
               [--colors C1,C2,...] [--cells LAYER] [--cells-style contour|mask|both]
               [--cells-color COLOR] [--center X,Y] [--size UM] [--rotate DEGREES]
 
-  FILE        a .isov file, or raw platform data to import
+  FILE        a .isov file, a view saved as .json, or raw platform data to import.
+              Options given with a view are applied on top of it
   --genes     genes to show, one color each
   --markers   genes to show together in one color; repeatable
   --colors    color codes such as '#FF0000', for --genes and then --markers in order
@@ -62,7 +63,7 @@ pub struct Start {
     pub cells_color: Option<[u8; 3]>,
     pub color_by: Option<String>,
     /// 度，顺时针。
-    pub rotate: f64,
+    pub rotate: Option<f64>,
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Start, String> {
@@ -95,7 +96,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Start, String> {
             }
             "--cells-color" => start.cells_color = Some(color(&value()?)?),
             "--color-by" => start.color_by = Some(value()?),
-            "--rotate" => start.rotate = number(&value()?).ok().filter(|d| d.is_finite()).ok_or("--rotate needs degrees")?,
+            "--rotate" => {
+                start.rotate = Some(number(&value()?).ok().filter(|d| d.is_finite()).ok_or("--rotate needs degrees")?);
+            }
             "--size" => start.size = Some(number(&value()?)?).filter(|s| *s > 0.0),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => start.file = Some(a.into()),
@@ -148,7 +151,7 @@ mod tests {
         let s = p("a.isov --genes CD3D,TRAC --center 10,20.5 --size 80").unwrap();
         assert_eq!((s.genes.len(), s.center, s.size), (2, Some([10.0, 20.5]), Some(80.0)));
         let s = p("a.isov --markers T:CD3D,TRAC --markers B:MS4A1 --rotate -30 --color-by leiden").unwrap();
-        assert_eq!((s.markers.len(), s.rotate, s.color_by.as_deref()), (2, -30.0, Some("leiden")));
+        assert_eq!((s.markers.len(), s.rotate, s.color_by.as_deref()), (2, Some(-30.0), Some("leiden")));
         assert!(p("--markers CD3D").is_err() && p("--rotate x").is_err());
         let s = p("a.isov --colors #ff0000,0f0 --genes A,B --cells-style mask --cells-color #FFFF00 --cells x").unwrap();
         assert_eq!((s.colors.as_slice(), s.cells_style), (&[[255, 0, 0], [0, 255, 0]][..], Some([false, true])));

@@ -47,9 +47,13 @@ TYPICAL SESSION
   isov add s.isov --cells Cellpose=a/mask.tif --cells StarDist=b/mask.tif
                                              boundaries of several programs, each a named layer
   isov render s.isov --cells StarDist --cells-style both --cells-color '#FFFF00' -o cells.png
+  isov render s.isov --color-by cell_type --rotate 30 -o types.png
+  isov render --view isov-view.json -o view.png
+                                             what a person saved with `Save view…` in isov-viewer
 
 To let a person judge the same place:
-  isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80";
+  isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
+  isov-viewer isov-view.json                 or a saved view; you can also write one yourself";
 
 #[derive(Parser)]
 #[command(name = "isov", version, about = "Read high-resolution spatial transcriptomics data of any platform, without loading it into memory, to check cell segmentation", after_help = AFTER_HELP)]

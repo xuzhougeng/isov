@@ -171,6 +171,46 @@ metadata 属于某一个细胞边界图层，因为不同的分割得到的是�
 
 同一个 `cell_id` 可以对应几块轮廓（例如 mask 里断开的部分），每一块都有相同的值。
 
+## 保存的视野
+
+界面的“保存视野…”写出一份 JSON，记下看的是哪个文件、哪个位置、显示了什么。它不是 `.isov` 文件的一部分，数据文件不会被修改。
+`isov-viewer VIEW.json` 重新打开，`isov render --view VIEW.json -o NAME.png` 画成图。脚本也可以自己写，只有 `isov_view` 和 `file` 必填：
+
+```json
+{
+  "isov_view": 1,
+  "file": "s.isov",
+  "center_um": [5200, 3100],
+  "size_um": 80,
+  "genes": [
+    { "name": "T cell", "genes": ["CD3D", "CD3E", "TRAC"], "color": "#F472B6" },
+    { "genes": ["EPCAM"] }
+  ],
+  "color_by": { "column": "cell_type", "hidden": ["Fibroblast"] }
+}
+```
+
+| 字段 | 含义 | 默认 |
+| --- | --- | --- |
+| `isov_view` | 视野格式的版本，现在是 1 | |
+| `file` | 数据文件。相对路径从 JSON 所在目录算起；找不到时，再找 JSON 旁边的同名文件 | |
+| `center_um`、`size_um` | 视野中心和高度，微米 | `[0, 0]`、100 |
+| `width_um` | 宽度，只在出图时用；界面的宽度由窗口决定 | 等于高度 |
+| `rotate_degrees` | 顺时针转过的角度 | 0 |
+| `genes` | 每一项是一个颜色：`genes`，以及可选的 `name`（标记组）、`color`、`visible` | 无 |
+| `dot_size` | 表达点的放大倍数 | 1 |
+| `image`、`cells` | 染色图和细胞边界的图层名，`null` 是不显示 | 第一个图层 |
+| `image_opacity`、`image_gain` | 染色图的不透明度和亮度 | 0.8、1 |
+| `density` | 是否显示全部基因的总表达 | 没有染色图时显示 |
+| `overlay` | 叠加的第二套轮廓 | 无 |
+| `cells_colors` | 边界图层名 → 颜色代码 | 自动 |
+| `contour`、`contour_opacity` | 是否画轮廓，不透明度 | 是、0.85 |
+| `mask`、`mask_opacity` | 是否填充，不透明度（metadata 着色共用） | 否、0.5 |
+| `color_by` | `column`，以及可选的 `visible`、`hidden`（隐藏的分类）、`kind`（`category` 或 `continuous`，换一种看法） | 无 |
+| `transcript_color`、`compare_assignment`、`shared_cell_ids` | [逐分子检查](#逐分子检查)的着色列、对比列、两列编号是否相通 | 无 |
+
+不认识的字段会报错，不会悄悄忽略。0.2.0 保存的视野没有 `isov_view`，仍然可以打开，但里面本来就没有记录颜色和标记组名称。
+
 ## 用 Python 读取一个基因
 
 ```python

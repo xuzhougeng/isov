@@ -218,8 +218,12 @@ isov-viewer demo.isov --genes CD3D,TRAC,EPCAM --center 281,202 --size 85</code><
 <tr><td>Rotate</td><td>Enter an angle at the top left, drag with <kbd>Shift</kbd> held, or rotate with two fingers</td></tr>
 <tr><td>Hide outlines and colors</td><td>Hold <kbd>Space</kbd></td></tr>
 <tr><td>Identify a cell</td><td>Point at it</td></tr>
+<tr><td>Return to a saved view</td><td>Open its JSON file, or drop it into the window</td></tr>
 </tbody></table></div>
 <p>Rotation changes only the display. Coordinates stay those of the file, in micrometers.</p>
+
+<h3>Saving a view</h3>
+<p>"Save view…" writes the place, rotation, genes, marker sets, colors, layers and metadata coloring to a small JSON file. Open it or drop it into the window to see the same picture again. To pass a finding on, send the JSON together with the <code>.isov</code> file: a view looks for its data next to itself when the original path is gone. If the file lacks a gene or layer of the view, the viewer says which one and restores the rest.</p>
 
 <h3>Genes and marker sets</h3>
 <p>Type gene names into the box, separated by commas. Each gene gets its own color. Click the eye next to a gene, or its name, to hide it; click again to bring it back with the same color.</p>
@@ -348,23 +352,21 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 <tr><td><code>--colors C1,C2</code></td><td>Color codes for <code>--genes</code> and then <code>--markers</code>, in order</td></tr>
 <tr><td><code>--bbox BOX</code></td><td>Region to draw. Default: the whole slide</td></tr>
 <tr><td><code>--center X,Y --size UM</code></td><td>A square region, instead of <code>--bbox</code></td></tr>
+<tr><td><code>--rotate DEGREES</code></td><td>Turn the slide clockwise around the center of the region, which keeps its width and height</td></tr>
 <tr><td><code>--px N</code></td><td>Longer side of the PNG, 64 to 8192. Default 1200</td></tr>
 <tr><td><code>--image NAME</code></td><td>Stain layer. Default: the first one; <code>none</code> hides it</td></tr>
 <tr><td><code>--cells NAME</code></td><td>Boundary layer. Default: the first one; <code>none</code> hides it</td></tr>
 <tr><td><code>--cells-style STYLE</code></td><td><code>contour</code> (default), <code>mask</code> or <code>both</code></td></tr>
 <tr><td><code>--cells-color COLOR</code></td><td>Default: white, or black on a color stain</td></tr>
+<tr><td><code>--overlay NAME</code></td><td>A second boundary layer, drawn as an outline</td></tr>
+<tr><td><code>--color-by COLUMN</code></td><td>Fill the cells with the colors of a metadata column. <code>color_by</code> in the result is the legend</td></tr>
+<tr><td><code>--view JSON</code></td><td>Draw a view saved in the viewer. Other options override it, and <code>FILE</code> is only needed if the data moved</td></tr>
 <tr><td><code>--image-opacity</code>, <code>--contour-opacity</code>, <code>--mask-opacity</code></td><td>0 to 1. Defaults 0.8, 0.85 and 0.5</td></tr>
 </tbody></table></div>
-<p><code>isov render</code> does not draw metadata colors or rotate yet.</p>
+<p>With <code>--rotate</code>, <code>bbox_um</code> in the result is the box around the turned region, and UMIs are counted only where they are visible. <code>isov render</code> does not draw single transcripts or the total expression of all genes; <code>notes</code> says so when a view shows them.</p>
 
 <h3>Opening the viewer from a script</h3>
-<p><code>isov-viewer FILE</code> takes <code>--genes</code>, <code>--markers</code>, <code>--colors</code>, <code>--center</code>, <code>--size</code>, <code>--cells</code>, <code>--cells-style</code> and <code>--cells-color</code> with the meanings above, and also:</p>
-<div class="table"><table class="stack opts">
-<thead><tr><th>Option</th><th>Meaning</th></tr></thead>
-<tbody>
-<tr><td><code>--color-by COLUMN</code></td><td>Metadata column that colors the cells</td></tr>
-<tr><td><code>--rotate DEGREES</code></td><td>Turn the slide clockwise</td></tr>
-</tbody></table></div>
+<p><code>isov-viewer FILE</code> takes <code>--genes</code>, <code>--markers</code>, <code>--colors</code>, <code>--center</code>, <code>--size</code>, <code>--rotate</code>, <code>--cells</code>, <code>--overlay</code>, <code>--cells-style</code>, <code>--cells-color</code> and <code>--color-by</code> with the meanings above. <code>FILE</code> can also be a saved view; the options are then applied on top of it.</p>
 <p>In the viewer, <code>--size</code> is the height of the view and defaults to 100 µm. Set the environment variable <code>ISOV_LANG</code> to <code>en</code> or <code>zh</code> to override the interface language.</p>
 
 <h3 id="exit-codes">Exit codes and errors</h3>
