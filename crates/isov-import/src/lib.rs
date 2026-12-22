@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 pub use folders::sample_choices;
 use isov_core::lang::tr;
+use isov_core::provenance::{self, Input, Removed, Step};
 use isov_core::{Affine, Builder, IsovFile, Problem, Progress};
 use rust_hdf5::H5File;
 
@@ -46,6 +47,15 @@ impl Platform {
             Self::Atera => "atera",
             Self::Transcripts => "transcripts",
             Self::CosmxCells => "cosmx-cells",
+        }
+    }
+
+    /// 原始数据的具体格式，写进来历。同一平台可以有几种。
+    fn source_format(self) -> &'static str {
+        match self {
+            Self::StereoGem => "stereo-gem",
+            Self::StereoGef => "stereo-gef",
+            _ => self.id(),
         }
     }
 
@@ -175,6 +185,54 @@ impl Job {
 
 /// 导入过程中值得告诉用户的事，例如跳过了多少无效轮廓。
 pub type Notes = Vec<String>;
+
+/// 一次写入的来历。导入函数边读边登记，最后写进文件；其中的说明同时返回给界面和命令行。
+struct Report {
+    step: Step,
+    /// 用户选的文件夹。原始文件的路径相对于它记录，不泄露它在哪里。
+    base: Option<PathBuf>,
+}
+
+impl Report {
+    fn new(action: &'static str, base: Option<&Path>) -> Self {
+        let step = Step {
+            action,
+            software: concat!("isov ", env!("CARGO_PKG_VERSION")).into(),
+            time: provenance::now(),
+            ..Step::default()
+        };
+        Self { step, base: base.map(Path::to_owned) }
+    }
+
+    fn push(&mut self, note: String) {
+        self.step.notes.push(note);
+    }
+
+    fn input(&mut self, role: &'static str, path: &Path, layer: Option<&str>) {
+        let file = match self.base.as_ref().and_then(|b| path.strip_prefix(b).ok()) {
+            Some(p) if !p.as_os_str().is_empty() => {
+                p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+            }
+            _ => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        };
+        let bytes = path.metadata().map_or(0, |m| m.len());
+        self.step.inputs.push(Input { role, file, bytes, layer: layer.map(str::to_owned) });
+    }
+
+    fn parameter(&mut self, name: &str, value: impl Into<serde_json::Value>) {
+        self.step.parameters.insert(name.into(), value.into());
+    }
+
+    fn removed(&mut self, reason: &'static str, unit: &'static str, n: u64, layer: Option<&str>) {
+        if n > 0 {
+            self.step.removed.push(Removed { reason, unit, n, layer: layer.map(str::to_owned) });
+        }
+    }
+
+    fn columns_not_imported<'a>(&mut self, names: impl IntoIterator<Item = &'a String>) {
+        self.step.columns_not_imported.extend(names.into_iter().filter(|n| !n.is_empty()).cloned());
+    }
+}
 
 fn exists(dir: &Path, names: &[&str]) -> Option<PathBuf> {
     names.iter().map(|n| dir.join(n)).find(|p| p.exists())
@@ -475,14 +533,36 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
     let partial = Partial(PathBuf::from(partial));
     let sample = job.sample.clone().unwrap_or_else(|| found.sample.clone());
 
-    let mut notes = Notes::new();
+    let mut report = Report::new("import", Some(&job.input).filter(|p| p.is_dir()).map(PathBuf::as_path));
+    report.step.source_format = found.platform.source_format();
+    // 目录类的平台由各自的导入函数登记实际读取的文件。
+    if found.path.is_file() {
+        report.input("expression", &found.path, None);
+    }
+    let default = match found.platform {
+        Platform::SpotMatrix => {
+            report.parameter("pitch_um", pitch_um);
+            Some(("pitch_um", pitch_um == found.pitch_um))
+        }
+        Platform::Transcripts | Platform::CosmxCells => {
+            report.parameter("unit_um", unit_um);
+            Some(("unit_um", found.cosmx_unit_um == Some(unit_um)))
+        }
+        _ => None,
+    };
+    // 有提醒说明原始文件没有给出这个值。用户原样接受默认值时仍然算默认值。
+    if let Some((name, true)) = default
+        && found.warning.is_some()
+    {
+        report.step.assumed.push(name);
+    }
     let overridden = match found.platform {
         Platform::SpotMatrix => job.pitch_um.is_some(),
         Platform::Transcripts | Platform::CosmxCells => job.unit_um.is_some(),
         _ => false,
     };
     if !overridden {
-        notes.extend(found.warning);
+        report.step.notes.extend(found.warning);
     }
     let pixel = match found.platform {
         Platform::Atera => Some(atera::import(
@@ -491,16 +571,16 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
             &sample,
             job.transcript_metadata,
             progress,
-            &mut notes,
+            &mut report,
         )?),
-        Platform::StereoGem => table::import_gem(&found.path, &partial.0, &sample, progress, &mut notes)?,
-        Platform::StereoGef => gef::import(&found.path, &partial.0, &sample, progress)?,
-        Platform::VisiumHd => visium_hd::import(&found.path, &partial.0, &sample, progress)?,
+        Platform::StereoGem => table::import_gem(&found.path, &partial.0, &sample, progress, &mut report)?,
+        Platform::StereoGef => gef::import(&found.path, &partial.0, &sample, progress, &mut report)?,
+        Platform::VisiumHd => visium_hd::import(&found.path, &partial.0, &sample, progress, &mut report)?,
         Platform::SpotMatrix if found.path.is_file() => {
-            molecules::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut notes)?
+            molecules::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut report)?
         }
-        Platform::SpotMatrix => mtx::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut notes)?,
-        Platform::CosmxCells => cosmx::import_cells(&found.path, &partial.0, &sample, unit_um, progress, &mut notes)?,
+        Platform::SpotMatrix => mtx::import(&found.path, &partial.0, &sample, pitch_um, progress, &mut report)?,
+        Platform::CosmxCells => cosmx::import_cells(&found.path, &partial.0, &sample, unit_um, progress, &mut report)?,
         Platform::Transcripts => {
             table::import_transcripts(
                 &found.path,
@@ -509,7 +589,7 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
                 unit_um,
                 job.transcript_metadata,
                 progress,
-                &mut notes,
+                &mut report,
             )?;
             let pixel = if found.cosmx_unit_um.is_some() {
                 Some(unit_um)
@@ -530,12 +610,13 @@ pub fn run(job: &Job, progress: &Progress) -> Result<Notes> {
         &job.cells,
         &job.metadata,
         progress,
-        &mut notes,
+        &mut report,
     )?;
+    provenance::append(&file, &report.step)?;
     file.close()?;
     std::fs::rename(&partial.0, &job.output)
         .with_context(|| format!("{} {}", tr("无法写入", "cannot write"), job.output.display()))?;
-    Ok(notes)
+    Ok(report.step.notes)
 }
 
 fn dbit_pitch(path: &Path) -> Option<f64> {
@@ -576,12 +657,13 @@ pub fn add_layers(
     let partial = Partial(PathBuf::from(partial));
     progress.report(tr("准备文件", "Preparing the file"), 0.0)?;
     std::fs::copy(path, &partial.0)?;
-    let mut notes = Notes::new();
+    let mut report = Report::new("add", None);
     let file = H5File::open_rw(&partial.0)?;
-    add_to(&file, pixel, images, cells, metadata, progress, &mut notes)?;
+    add_to(&file, pixel, images, cells, metadata, progress, &mut report)?;
+    provenance::append(&file, &report.step)?;
     file.close()?;
     std::fs::rename(&partial.0, path)?;
-    Ok(notes)
+    Ok(report.step.notes)
 }
 
 fn check_exists(path: &Path) -> Result<()> {
@@ -646,7 +728,7 @@ fn add_to(
     cells: &[Layer],
     metadata: &[Metadata],
     progress: &Progress,
-    notes: &mut Notes,
+    report: &mut Report,
 ) -> Result<()> {
     let place = |layer: &Layer| -> Option<Affine> {
         layer
@@ -668,6 +750,7 @@ fn add_to(
         })
     };
     for layer in images {
+        report.input("image", &layer.path, Some(&layer.name()));
         let mut transform = need(layer)?;
         if layer.placement.is_none()
             && let Some(scale) = folders::visium_scale(&layer.path)
@@ -684,8 +767,9 @@ fn add_to(
     for layer in cells {
         let name = lower_name(&layer.path);
         let context = || layer.path.display().to_string();
+        report.input("cells", &layer.path, Some(&layer.name()));
         if name == "cells.zarr.zip" {
-            atera::boundaries(file, layer, progress, notes).with_context(context)?;
+            atera::boundaries(file, layer, progress, report).with_context(context)?;
             continue;
         }
         let placement = layer.placement.map(|p| Affine::scale_offset(p.um_per_px, p.offset_um));
@@ -695,7 +779,7 @@ fn add_to(
             let mut names = Vec::new();
             for (z, out) in parts {
                 let key = format!("{} Z{z}", layer.name());
-                write_cells(file, layer, &key, out, notes)?;
+                write_cells(file, layer, &key, out, report)?;
                 names.push(key);
             }
             planes.insert(layer.name(), names);
@@ -721,7 +805,7 @@ fn add_to(
                 .and_then(|t| mask::import(&layer.path, t, &mut out, progress))
         }
         .with_context(context)?;
-        write_cells(file, layer, &layer.name(), out, notes)?;
+        write_cells(file, layer, &layer.name(), out, report)?;
         if fov_local {
             let g = file.root_group().group(&format!("segmentations/{}", layer.name()))?;
             g.set_attr_numeric("fov_local_ids", &1u8)?;
@@ -742,8 +826,9 @@ fn add_to(
             .or_else(|| cells.last().map(Layer::name))
             .or_else(|| known.first().cloned());
         if let Some(names) = layer.as_ref().and_then(|l| planes.get(l)) {
+            report.input("metadata", &m.path, layer.as_deref());
             for name in names {
-                metadata::import(file, &m.path, name, progress, notes).with_context(|| m.path.display().to_string())?;
+                metadata::import(file, &m.path, name, progress, report).with_context(|| m.path.display().to_string())?;
             }
             continue;
         }
@@ -768,7 +853,8 @@ fn add_to(
                 },
             ))
         };
-        metadata::import(file, &m.path, &layer, progress, notes).with_context(|| m.path.display().to_string())?;
+        report.input("metadata", &m.path, Some(&layer));
+        metadata::import(file, &m.path, &layer, progress, report).with_context(|| m.path.display().to_string())?;
     }
     Ok(())
 }
@@ -778,14 +864,15 @@ fn write_cells(
     layer: &Layer,
     name: &str,
     out: isov_core::SegmentationWriter,
-    notes: &mut Notes,
+    report: &mut Report,
 ) -> Result<()> {
     if out.skipped() > 0 {
-        notes.push(format!(
+        report.push(format!(
             "{name}: {} {}",
             tr("跳过了无效的细胞轮廓，数量", "invalid cell outlines skipped:"),
             out.skipped()
         ));
+        report.removed("invalid_outline", "outlines", out.skipped() as u64, Some(name));
     }
     out.write(file, name)
         .with_context(|| layer.path.display().to_string())?;

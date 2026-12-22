@@ -57,6 +57,7 @@ fi
 dmg="dist/iSOV-$version-macos-$arch.dmg"
 stage=$(mktemp -d)
 cp -R "$app" "$stage/"
+cp LICENSE "$stage/LICENSE.txt"
 ln -s /Applications "$stage/Applications"
 hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "iSOV" -srcfolder "$stage" "$dmg"
 command rm -rf "$stage"

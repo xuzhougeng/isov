@@ -15,7 +15,7 @@ use rust_hdf5::H5File;
 use serde::Deserialize;
 use zarr::{Array, Store};
 
-use crate::{Layer, Notes, Platform};
+use crate::{Layer, Report, Platform};
 
 #[derive(Deserialize)]
 pub(super) struct Experiment {
@@ -108,9 +108,12 @@ pub(super) fn import(
     sample: &str,
     review: bool,
     progress: &Progress,
-    notes: &mut Notes,
+    report: &mut Report,
 ) -> Result<Affine> {
     let experiment = experiment(dir)?;
+    report.input("expression", &dir.join("transcripts.zarr.zip"), None);
+    report.input("expression", &dir.join("experiment.spatial"), None);
+    report.parameter("min_qv", 20.0);
     let mut z = Store::open(&dir.join("transcripts.zarr.zip"))?;
     let rna: Rna = z.json(".zattrs")?;
     ensure!(
@@ -231,16 +234,21 @@ pub(super) fn import(
         processed += n as u64;
     }
     progress.report(stage, 1.)?;
-    notes.push(format!(
+    report.push(format!(
         "{} {controls}, {} {low}",
         tr("非基因记录", "Non-gene rows"),
         tr("QV < 20 的基因记录", "gene rows with QV < 20")
     ));
+    report.removed("not_a_gene", "transcripts", controls, None);
+    report.removed("low_quality", "transcripts", low, None);
+    if !review {
+        report.columns_not_imported(&["cell_id", "overlaps_nucleus", "z_location", "quality_score"].map(String::from));
+    }
     let kept = processed - controls - low;
     if let Some(expected) = experiment.num_transcripts_high_quality
         && kept != expected
     {
-        notes.push(format!(
+        report.push(format!(
             "{} {expected}, {} {kept}",
             tr("厂商报告的高质量转录本数", "Vendor high-quality count"),
             tr("实际导入", "imported")
@@ -263,7 +271,7 @@ struct Cells {
     polygon_set_names: Vec<String>,
 }
 
-pub(super) fn boundaries(file: &H5File, layer: &Layer, progress: &Progress, notes: &mut Notes) -> Result<()> {
+pub(super) fn boundaries(file: &H5File, layer: &Layer, progress: &Progress, report: &mut Report) -> Result<()> {
     let mut z = Store::open(&layer.path)?;
     let cells: Cells = z.json(".zattrs")?;
     ensure!(
@@ -314,7 +322,7 @@ pub(super) fn boundaries(file: &H5File, layer: &Layer, progress: &Progress, note
         } else {
             format!("{}_nuclei", layer.name())
         };
-        crate::write_cells(file, layer, &name, polygons, notes)?;
+        crate::write_cells(file, layer, &name, polygons, report)?;
     }
     Ok(())
 }

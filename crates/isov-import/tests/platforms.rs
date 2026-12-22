@@ -2,7 +2,26 @@ use std::fs;
 use std::path::Path;
 
 use isov_core::{IsovFile, Progress};
-use isov_import::{Job, Layer, Metadata, Platform, detect, run, sample_choices};
+use isov_import::{Job, Layer, Metadata, Notes, Platform, add_layers, detect, sample_choices};
+
+/// 导入，并核对写出的文件符合规范、记下了来历，而且没有泄露原始文件在哪里。
+fn run(job: &Job, progress: &Progress) -> anyhow::Result<Notes> {
+    let notes = isov_import::run(job, progress)?;
+    let r = isov_core::validate::validate(&job.output, progress)?;
+    assert!(r.is_valid() && !r.warnings.iter().any(|w| w.code == "unknown_origin"), "{r:?}");
+    let steps = IsovFile::open(&job.output)?.provenance()?;
+    assert_eq!((steps.len(), &steps[0]["action"], &steps[0]["notes"]), (1, &"import".into(), &match notes.is_empty() {
+        true => serde_json::Value::Null,
+        false => notes.clone().into(),
+    }));
+    for input in steps[0]["inputs"].as_array().unwrap() {
+        let file = input["file"].as_str().unwrap();
+        assert!(!file.is_empty() && !Path::new(file).is_absolute() && !file.contains(".."), "{file}");
+    }
+    let dir = job.output.parent().unwrap().display().to_string();
+    assert!(!steps[0].to_string().contains(&dir), "{}", steps[0]);
+    Ok(notes)
+}
 
 fn write(dir: &Path, name: &str, contents: &str) {
     fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
@@ -334,4 +353,106 @@ fn merfish_preserves_integer_ids_and_multipart_polygons_per_plane() {
             assert_eq!(s.tile_origin_um, [0., 0.]);
         }
     }
+}
+
+fn origin(path: &Path) -> serde_json::Value {
+    IsovFile::open(path).unwrap().provenance().unwrap().pop().unwrap()
+}
+
+fn files(step: &serde_json::Value) -> Vec<&str> {
+    step["inputs"].as_array().unwrap().iter().map(|i| i["file"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn gem_keeps_exon_counts_and_says_what_it_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    // 第三行自相矛盾：外显子比总数多 2。
+    write(d, "s.gem", "#OffsetX=5\n#OffsetY=0\ngeneID\tx\ty\tMIDCount\tExonCount\tCellID\n\
+        a\t1\t2\t5\t4\t9\nb\t1\t2\t1\t0\t9\na\t3\t3\t2\t4\t0\n");
+    let job = Job::new(d.join("s.gem"), d.join("s.isov"));
+    let notes = run(&job, &Progress::none()).unwrap();
+    let f = IsovFile::open(&job.output).unwrap();
+    assert_eq!((f.version.as_str(), f.total_count, f.exon_count), ("1.1", 8, Some(6)));
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    let step = origin(&job.output);
+    assert_eq!(files(&step), ["s.gem"]);
+    assert_eq!(step["source_format"], "stereo-gem");
+    assert_eq!(step["parameters"], serde_json::json!({ "gem_OffsetX": "5" }));
+    assert_eq!(step["columns_not_imported"], serde_json::json!(["CellID"]));
+    assert_eq!(step["removed"], serde_json::json!([{ "reason": "exon_exceeds_count", "unit": "exon_umi", "n": 2 }]));
+
+    write(d, "old.gem", "geneID\tx\ty\tMIDCount\na\t1\t2\t5\n");
+    let job = Job::new(d.join("old.gem"), d.join("old.isov"));
+    run(&job, &Progress::none()).unwrap();
+    assert_eq!(IsovFile::open(&job.output).unwrap().exon_count, None);
+}
+
+#[test]
+fn origin_separates_defaults_from_values_in_the_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, "x/S1_tx_file.csv", "fov,cell_ID,x_global_px,y_global_px,target,qv\n1,9,260,146,A,30\n2,9,3,4,B,3\n");
+    let mut job = Job::new(d.join("x"), d.join("s.isov"));
+    job.overwrite = true;
+    // 没有配置文件时像素大小只是猜的，即使命令行原样传回来。
+    for unit in [None, Some(0.12028)] {
+        job.unit_um = unit;
+        run(&job, &Progress::none()).unwrap();
+        let step = origin(&job.output);
+        assert_eq!(step["assumed"], serde_json::json!(["unit_um"]));
+        assert_eq!(step["parameters"], serde_json::json!({ "min_qv": 20.0, "unit_um": 0.12028 }));
+        assert_eq!(step["removed"], serde_json::json!([{ "reason": "low_quality", "unit": "transcripts", "n": 1 }]));
+        assert_eq!(step["columns_not_imported"], serde_json::json!(["fov", "cell_ID", "qv"]));
+    }
+    job.unit_um = Some(0.5);
+    run(&job, &Progress::none()).unwrap();
+    assert!(origin(&job.output)["assumed"].is_null());
+    write(d, "x/RunSummary/S1_ExptConfig.txt", "ImPixel_nm: 120\n");
+    job.unit_um = None;
+    run(&job, &Progress::none()).unwrap();
+    assert!(origin(&job.output)["assumed"].is_null());
+
+    // 矩阵的几个文件都要列出，路径相对于所选的文件夹。
+    let v = d.join("v");
+    matrix(&v.join("filtered_feature_bc_matrix"));
+    write(&v, "spatial/tissue_positions_list.csv", "b1,1,0,0,25,10\nb9,1,0,1,25,210\n");
+    let job = Job::new(v, d.join("v.isov"));
+    run(&job, &Progress::none()).unwrap();
+    let step = origin(&job.output);
+    let m = "filtered_feature_bc_matrix";
+    assert_eq!(files(&step), [
+        &format!("{m}/matrix.mtx"), &format!("{m}/features.tsv"), &format!("{m}/barcodes.tsv"), "spatial/tissue_positions_list.csv",
+    ]);
+    assert_eq!(step["removed"], serde_json::json!([
+        { "reason": "no_position", "unit": "barcodes", "n": 1 }, { "reason": "no_position", "unit": "umi", "n": 3 },
+    ]));
+}
+
+#[test]
+fn added_layers_leave_their_own_entry_without_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write(d, "t.csv", "gene,x,y\nA,2,3\n");
+    write(d, "b.csv", "cell_id,vertex_x,vertex_y\nc,2,3\nc,4,3\nc,2,5\nbad,1,1\nbad,2,2\n");
+    write(d, "m.csv", "cell_id,kind\nc,T\nc,B\nz,B\n");
+    let job = Job::new(d.join("t.csv"), d.join("s.isov"));
+    run(&job, &Progress::none()).unwrap();
+    let layer = Layer { name: Some("mine".into()), ..Layer::new(d.join("b.csv")) };
+    let table = Metadata { path: d.join("m.csv"), layer: None };
+    add_layers(&job.output, &[], &[layer], &[table], &Progress::none()).unwrap();
+    let r = isov_core::validate::validate(&job.output, &Progress::none()).unwrap();
+    assert!(r.is_valid() && r.warnings.is_empty(), "{r:?}");
+    let f = IsovFile::open(&job.output).unwrap();
+    assert_eq!(f.provenance().unwrap().len(), 2);
+    let step = origin(&job.output);
+    assert_eq!(step["action"], "add");
+    assert_eq!(files(&step), ["b.csv", "m.csv"]);
+    assert_eq!((&step["inputs"][0]["layer"], &step["inputs"][1]["layer"]), (&"mine".into(), &"mine".into()));
+    assert_eq!(step["removed"], serde_json::json!([
+        { "reason": "invalid_outline", "unit": "outlines", "n": 1, "layer": "mine" },
+        { "reason": "unknown_cell", "unit": "metadata_rows", "n": 1, "layer": "mine" },
+        { "reason": "repeated_cell", "unit": "metadata_rows", "n": 1, "layer": "mine" },
+    ]));
+    assert!(!step.to_string().contains(&d.display().to_string()));
 }

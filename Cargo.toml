@@ -6,6 +6,7 @@ members = ["crates/isov-core", "crates/isov-import", "crates/isov-cli", "crates/
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.92"
+license = "MIT"
 
 [workspace.dependencies]
 isov-core = { path = "crates/isov-core" }

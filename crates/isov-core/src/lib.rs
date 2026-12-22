@@ -9,9 +9,11 @@ pub mod layers;
 pub mod markers;
 pub mod metadata;
 pub mod morton;
+pub mod provenance;
 pub mod pyramid;
 pub mod read;
 pub mod transcripts;
+pub mod validate;
 pub mod view;
 
 use std::sync::Arc;
@@ -21,7 +23,8 @@ pub use layers::{Polygon, SegmentationWriter, create_image, set_image_window, se
 pub use read::{Bin, CaptureLayer, Gene, GeneIndex, GeneSet, ImageInfo, IsovFile, Segmentation};
 pub use view::View;
 
-pub const VERSION: &str = "1.0";
+/// 写入的格式版本。次版本号只增加可以忽略的内容，所以主版本相同就能互相读取。
+pub const VERSION: &str = "1.1";
 
 /// 一个捕获点的状态。文件里没有列出的位置就是没有捕获点。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

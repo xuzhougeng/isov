@@ -29,7 +29,13 @@ struct Rec {
     /// 高 32 位是基因，低 32 位是 tile 的 Morton 编码。
     key: u64,
     pos: u32,
+    /// 记录外显子时低 16 位是 UMI、高 16 位是其中的外显子 UMI，见 [`pack`]。
     count: u32,
+}
+
+/// 外显子计数和 UMI 放在同一个 u32 里，排序缓冲区不必变大。
+fn pack(count: u32, exon: u32) -> u32 {
+    exon << 16 | count
 }
 
 impl Rec {
@@ -68,6 +74,7 @@ pub struct Builder {
     buf: Vec<Rec>,
     sort_records: usize,
     runs: Vec<Run>,
+    exon: bool,
     max_x: u32,
     max_y: u32,
     any: bool,
@@ -87,6 +94,7 @@ impl Builder {
             buf: Vec::new(),
             sort_records: DEFAULT_SORT_RECORDS,
             runs: Vec::new(),
+            exon: false,
             max_x: 0,
             max_y: 0,
             any: false,
@@ -96,6 +104,13 @@ impl Builder {
     /// 排序缓冲区能容纳的记录数，每条 16 字节。
     pub fn sort_records(mut self, n: usize) -> Self {
         self.sort_records = n.max(1024);
+        self
+    }
+
+    /// 同时保存每条记录里有多少 UMI 落在外显子上。要在推送记录之前调用，之后用 [`Self::push_exon`]。
+    pub fn with_exon(mut self) -> Self {
+        assert!(!self.any, "with_exon must come before the first record");
+        self.exon = true;
         self
     }
 
@@ -110,8 +125,23 @@ impl Builder {
             return Ok(());
         }
         ensure!((gene as usize) < self.genes.len(), "unknown gene {gene}");
+        ensure!(!self.exon, "this file records exon counts: use push_exon");
         self.any = true;
         self.add(gene, x, y, count)
+    }
+
+    /// `count` 个 UMI，其中 `exon` 个落在外显子上。
+    pub fn push_exon(&mut self, gene: u32, x: u32, y: u32, mut count: u32, mut exon: u32) -> Result<()> {
+        ensure!(self.exon, "call with_exon first");
+        ensure!((gene as usize) < self.genes.len(), "unknown gene {gene}");
+        ensure!(exon <= count, "{exon} exon UMIs among {count}");
+        while count > 0 {
+            let (c, e) = (count.min(0xFFFF), exon.min(0xFFFF));
+            self.any = true;
+            self.add(gene, x, y, pack(c, e))?;
+            (count, exon) = (count - c, exon - e);
+        }
+        Ok(())
     }
 
     /// 登记一个捕获点，不论那里有没有测到表达。平台没有给出捕获点清单时不要调用。
@@ -139,13 +169,16 @@ impl Builder {
     fn sort(&mut self) {
         self.buf.par_sort_unstable_by_key(|r| (r.key, r.pos));
         // 同一位置的重复记录先在内存里合并，减少落盘。
+        let packed = self.exon;
         self.buf.dedup_by(|b, a| {
             let same = (a.key, a.pos) == (b.key, b.pos);
             if same && is_capture(a.key) {
                 return true;
             }
+            // 外显子数不超过 UMI 数，低位不溢出则高位也不会。
+            let fits = !packed || (a.count & 0xFFFF) + (b.count & 0xFFFF) <= 0xFFFF;
             match a.count.checked_add(b.count) {
-                Some(sum) if same => {
+                Some(sum) if same && fits => {
                     a.count = sum;
                     true
                 }
@@ -361,14 +394,17 @@ struct Sink<'a> {
     file: &'a H5File,
     pos: PosColumn,
     count: Column<u8>,
+    exon: Option<Column<u8>>,
     tile: Column<u32>,
     n: Column<u32>,
-    pending: Option<(u64, u32, u64)>,
+    /// 正在累加的位置：键、tile 内位置、UMI、外显子 UMI。
+    pending: Option<(u64, u32, u64, u64)>,
     block: Option<(u64, u32)>,
     n_records: u64,
     n_blocks: u64,
     /// 每个基因的 (UMI 总数, 记录数, 块数)。
     per_gene: Vec<(u64, u64, u64)>,
+    exon_total: Vec<u64>,
     tile_size: u32,
     density: DensitySpool,
     capture: Option<CaptureSink>,
@@ -384,6 +420,8 @@ impl<'a> Sink<'a> {
             file,
             capture: None,
             count: Column::create(file, "records/count")?,
+            exon: b.exon.then(|| Column::create(file, "records/exon")).transpose()?,
+            exon_total: vec![0; if b.exon { b.genes.len() } else { 0 }],
             tile: Column::create(file, "blocks/tile")?,
             n: Column::create(file, "blocks/n")?,
             pending: None,
@@ -397,22 +435,27 @@ impl<'a> Sink<'a> {
     }
 
     fn push(&mut self, r: Rec) -> Result<()> {
+        let (count, exon) = match self.exon {
+            Some(_) if !is_capture(r.key) => (r.count & 0xFFFF, r.count >> 16),
+            _ => (r.count, 0),
+        };
         match &mut self.pending {
-            Some((key, pos, sum)) if (*key, *pos) == (r.key, r.pos) => {
+            Some((key, pos, sum, exons)) if (*key, *pos) == (r.key, r.pos) => {
                 if !is_capture(r.key) {
-                    *sum += r.count as u64;
+                    *sum += count as u64;
+                    *exons += exon as u64;
                 }
             }
             _ => {
                 self.emit()?;
-                self.pending = Some((r.key, r.pos, r.count as u64));
+                self.pending = Some((r.key, r.pos, count as u64, exon as u64));
             }
         }
         Ok(())
     }
 
     fn emit(&mut self) -> Result<()> {
-        let Some((key, pos, total)) = self.pending.take() else { return Ok(()) };
+        let Some((key, pos, total, exon)) = self.pending.take() else { return Ok(()) };
         if is_capture(key) {
             if self.capture.is_none() {
                 self.capture = Some(CaptureSink::new(&self.file, self.tile_size)?);
@@ -422,12 +465,17 @@ impl<'a> Sink<'a> {
         let (tx, ty) = morton::decode(key as u32);
         let t = self.tile_size;
         let (x, y) = (tx * t + pos % t, ty * t + pos / t);
-        let mut left = total;
+        let (mut left, mut exon_left) = (total, exon);
         let mut records = 0;
         while left > 0 {
             let c = left.min(255) as u8;
             self.pos.push(pos)?;
             self.count.push(c)?;
+            if let Some(column) = &mut self.exon {
+                let e = exon_left.min(c as u64);
+                column.push(e as u8)?;
+                exon_left -= e;
+            }
             self.density.push(x, y, c)?;
             left -= c as u64;
             records += 1;
@@ -436,6 +484,9 @@ impl<'a> Sink<'a> {
         let g = &mut self.per_gene[(key >> 32) as usize];
         g.0 += total;
         g.1 += records as u64;
+        if let Some(sum) = self.exon_total.get_mut((key >> 32) as usize) {
+            *sum += exon;
+        }
         match &mut self.block {
             Some((k, n)) if *k == key => *n += records,
             _ => {
@@ -464,6 +515,10 @@ impl<'a> Sink<'a> {
             c.finish(file)?;
         }
         self.count.finish()?;
+        if let Some(c) = self.exon {
+            c.finish()?;
+            write_array(file, "genes/exon_total", &self.exon_total)?;
+        }
         self.tile.finish()?;
         self.n.finish()?;
 

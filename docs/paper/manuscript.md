@@ -130,7 +130,7 @@ For the real-data benchmark, we used the `tissue.gef` Stereo-seq mouse small-int
 
 ## Data and code availability
 
-Source code, the format specification, simulated fixtures, benchmark scripts and machine-readable results are available at https://github.com/xuzhougeng/isov. The real-data results are in `docs/paper/data/`, and the main report is `docs/paper/benchmark.md`. The derived Atera breast-cancer crop is provided under CC BY 4.0 and identifies the 10x Genomics source dataset at https://www.10xgenomics.com/datasets/atera-wta-ff-human-breast-cancer. The full Stereo-seq and Xenium vendor example datasets used for the Windows benchmark are not redistributed in this repository and should be obtained from their respective vendor download pages. The repository does not yet have an archival DOI or a top-level license file; both should be added before the final version of the preprint.
+Source code, the format specification, simulated fixtures, benchmark scripts and machine-readable results are available at https://github.com/xuzhougeng/isov. The real-data results are in `docs/paper/data/`, and the main report is `docs/paper/benchmark.md`. The derived Atera breast-cancer crop is provided under CC BY 4.0 and identifies the 10x Genomics source dataset at https://www.10xgenomics.com/datasets/atera-wta-ff-human-breast-cancer. The full Stereo-seq and Xenium vendor example datasets used for the Windows benchmark are not redistributed in this repository and should be obtained from their respective vendor download pages. The code is released under the MIT License. The repository does not yet have an archival DOI, which should be added before the final version of the preprint.
 
 ## Acknowledgements, author contributions and competing interests
 

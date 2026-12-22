@@ -1,7 +1,23 @@
-# iSOV 1.0 格式规范
+# iSOV 1.1 格式规范
 
 iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展名 `.isov`。
 只使用 HDF5 自带的 shuffle + deflate 过滤器，h5py、R 的 rhdf5 等都能直接读取，不需要插件。
+
+本规范以 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.zh-hans) 发布，任何软件都可以读写这种格式。
+写好的文件用 `isov validate 文件` 核对，见[检验](#检验)。
+
+## 版本
+
+版本号是 `主版本.次版本`。
+
+- **次版本**只增加可以忽略的内容。主版本相同的文件，新旧软件都能互相读取。
+- **主版本**改变已有内容的含义。读取方遇到不认识的主版本应当拒绝。
+- 读取方应当忽略不认识的组、数据集和属性，不能因此报错。
+
+| 版本 | 增加的内容 |
+| --- | --- |
+| 1.1 | [来历](#来历) `/provenance`；[外显子计数](#外显子计数) `/records/exon` 和 `/genes/exon_total` |
+| 1.0 | |
 
 ## 坐标
 
@@ -14,7 +30,7 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 ## 结构
 
 ```
-/                      属性 format="iSOV", version="1.0", platform, sample,
+/                      属性 format="iSOV", version="1.1", platform, sample,
                             unit_um, origin_um[2], width, height, tile_size,
                             spot_shape ("square" | "circle" | "point"), spot_um,
                             n_records, total_count,
@@ -22,6 +38,7 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 /genes
     id, name           字符串 [G]
     total              u64 [G]      该基因的 UMI 总数
+    exon_total         u64 [G]      可选，其中落在外显子上的 UMI。与 /records/exon 同时出现
     record_ptr         u64 [G+1]    该基因在 /records 中的区间
     block_ptr          u64 [G+1]    该基因在 /blocks 中的区间
 /blocks                gene × tile 索引，每个非空组合一项
@@ -30,6 +47,7 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 /records               原始表达，唯一的权威数据
     pos                u16 或 u32 [N]   tile 内位置 = ly * tile_size + lx
     count              u8 [N]
+    exon               u8 [N]       可选，count 中落在外显子上的 UMI，不大于 count
 /density               全部基因的 UMI 总和，金字塔
     属性 base_level, n_levels
     level_<k>          u32 [h, w]   每格覆盖 2^k × 2^k 个格点
@@ -57,7 +75,13 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
         value          f32 [C]      仅 continuous。NaN = 没有数据
         label          字符串 [K]   仅 category。各类的名称，K ≤ 256
         code           u16 [C]      仅 category。label 的下标，65535 = 没有数据
+/transcripts           可选，见“逐分子检查”
+/provenance            来历，每次写入一条
+    <n>                字符串 [1]   从 0 开始编号，内容是一个 JSON 对象
 ```
+
+属性中，长度、间距和变换（`*_um`、`transform`、`pixel_transform`、`window`）是浮点数，其余数值是整数。
+数据集的类型必须与上表一致，字节序为小端；字符串定长或变长均可，编码为 UTF-8。
 
 `transform = [a, b, c, d, e, f]` 把图像像素映射到微米：`x = a*px + b*py + c`，`y = d*px + e*py + f`。
 
@@ -75,6 +99,58 @@ iSOV（Integrative Spatial Omics Viewer）是一个标准 HDF5 文件，扩展�
 
 同一基因、同一位置允许出现多条记录，真实计数是它们的和。`count` 因此固定为 uint8：
 计数 300 存成 255 + 45。读取方必须求和，不能覆盖。
+
+## 外显子计数
+
+Stereo-seq 的 GEM（`ExonCount` 列）和 GEF（`geneExp/bin1/exon`）说明了每个位置有多少 UMI 落在外显子上。
+`/records/exon` 与 `/records/count` 逐条对应，同样可相加；`count - exon` 是落在外显子之外的 UMI。
+
+没有 `/records/exon` 表示原始数据**没有给出**这项信息，不能当成零。界面目前不使用它。
+
+## 来历
+
+`/provenance` 说明文件是怎么来的：由什么软件、从哪些原始文件、用什么参数写成，丢掉了什么。
+导入写下 `/provenance/0`，之后每次追加图层再加一条。每条是长度为 1 的字符串数据集，内容是一个 JSON 对象：
+
+```json
+{
+  "action": "import",
+  "software": "isov 0.3.0",
+  "time": "2026-12-22T08:30:00Z",
+  "source_format": "transcripts",
+  "inputs": [
+    { "role": "expression", "file": "transcripts.parquet", "bytes": 4404019 },
+    { "role": "cells", "file": "cell_boundaries.parquet", "bytes": 81234, "layer": "cell_boundaries" }
+  ],
+  "parameters": { "min_qv": 20.0, "unit_um": 1.0 },
+  "removed": [{ "reason": "low_quality", "unit": "transcripts", "n": 15461 }],
+  "columns_not_imported": ["transcript_id", "qv"],
+  "notes": ["transcripts with QV < 20 omitted: 15461"]
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `action` | `import` 或 `add`。只有这一项必填，其余没有就省略 |
+| `inputs` | 读了哪些文件。`file` 相对于所选的文件夹，或只有文件名。**不记完整路径**，因为其中常有用户名和课题名 |
+| `parameters` | 影响结果的参数，例如捕获点间距 `pitch_um`、坐标单位 `unit_um`、质量阈值 `min_qv` |
+| `assumed` | `parameters` 中只是软件默认值的那几项。原始文件没有给出依据，使用前请核对 |
+| `removed` | 有意略去的数据，原因见下表；`layer` 是相关的图层 |
+| `columns_not_imported` | 原始表格里有、但没有写进来的列 |
+| `notes` | 给人看的说明，语言随当时的界面。程序应当读上面的字段 |
+
+| `reason` | 略去的是什么 |
+| --- | --- |
+| `low_quality` | 质量值低于 `min_qv` 的转录本 |
+| `not_a_gene` | 对照探针等非基因记录 |
+| `not_targeted`、`filtered_barcode` | 靶标之外的基因，或没有通过过滤的捕获点上的 UMI |
+| `no_cell` | 没有细胞归属、因而无法定位的计数 |
+| `no_position` | 坐标表里找不到位置的 barcode，以及其中的 UMI |
+| `exon_exceeds_count` | 外显子计数超过该条总计数的部分 |
+| `invalid_outline` | 不足三个顶点等无效的轮廓 |
+| `unknown_cell`、`repeated_cell` | metadata 中编号不在图层里、或编号重复的行 |
+
+1.0 的文件没有 `/provenance`，来历未知。
 
 ## 捕获点
 
@@ -171,6 +247,29 @@ metadata 属于某一个细胞边界图层，因为不同的分割得到的是�
 
 同一个 `cell_id` 可以对应几块轮廓（例如 mask 里断开的部分），每一块都有相同的值。
 
+## 检验
+
+`isov validate 文件` 按本规范逐项核对，会读完每一条记录：结构、类型和长度，索引和排序，各处的总数是否一致，
+坐标是否越界，轮廓是否在它的索引格里。写入这种格式的其他软件可以用它检查自己的输出。
+
+结果是一个 JSON：`valid`、`errors`、`warnings` 和检查过的数量 `checked`。每个问题有稳定的 `code`、位置 `at`、说明和出现次数。
+不符合规范时退出码是 3。它只判断文件自身是否一致，不判断数据对不对，也不解码图像像素。
+
+| `code` | 含义 |
+| --- | --- |
+| `missing` | 缺少必需的组、数据集或属性 |
+| `wrong_type`、`wrong_length` | 类型或形状不符 |
+| `bad_value`、`out_of_bounds` | 取值无效，或越出范围 |
+| `bad_order` | 没有按规定的顺序排列 |
+| `bad_index` | 索引与它指向的数据对不上 |
+| `bad_total` | 两处总数不一致 |
+| `unreadable`、`cannot_open` | 数据损坏，或无法打开 |
+| `unsupported_version` | 不支持的主版本 |
+| 警告：`unknown_origin`、`newer_version`、`duplicate_gene`、`empty_window` | 符合规范，但使用前应当知道 |
+
+[`examples/format`](../examples/format) 有两个很小的标准样例，由[一个只依赖 h5py 的脚本](../tests/interop/conformance.py)写出，
+没有使用 iSOV 自己的代码：`minimal.isov` 只含必需的部分，`full.isov` 用到了全部可选部分。开发读取程序时可以拿它们测试，写入程序可以参考那个脚本。
+
 ## 保存的视野
 
 界面的“保存视野…”写出一份 JSON，记下看的是哪个文件、哪个位置、显示了什么。它不是 `.isov` 文件的一部分，数据文件不会被修改。
@@ -233,6 +332,18 @@ with h5py.File("sample.isov") as f:
     tx, ty = morton_decode(np.repeat(f["blocks/tile"][b0:b1], f["blocks/n"][b0:b1]))
     pos = f["records/pos"][r0:r1].astype("u4")
     x, y, umi = tx * T + pos % T, ty * T + pos // T, f["records/count"][r0:r1]
+```
+
+同一段记录的外显子计数是 `f["records/exon"][r0:r1]`（先确认 `"exon" in f["records"]`）。
+
+## 用 Python 读取来历
+
+```python
+import json
+
+with h5py.File("sample.isov") as f:
+    for n in sorted(f.get("provenance", {}), key=int):
+        print(json.loads(f["provenance"][n].asstr()[0]))
 ```
 
 ## 用 Python 读取捕获点

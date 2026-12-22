@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use isov_core::{Affine, Builder, Progress, lang::tr};
 use rust_hdf5::H5File;
 
-use crate::{Notes, mtx};
+use crate::{Report, mtx};
 
 pub fn find(dir: &Path) -> Option<PathBuf> {
     let h5 = dir.join("molecule_info.h5");
@@ -48,13 +48,14 @@ pub fn import(
     sample: &str,
     pitch_um: f64,
     progress: &Progress,
-    notes: &mut Notes,
+    report: &mut Report,
 ) -> Result<Option<Affine>> {
     let (f, lib) = open(path)?;
     let positions = path.with_file_name("spatial").join("tissue_positions.csv");
+    report.input("expression", &positions, None);
     let codes = f.dataset("barcodes")?.read_strings()?;
     let barcodes = codes.iter().map(|code| Ok(format!("{code}-{}", lib.gem_group)));
-    let layout = mtx::layout(&positions, barcodes, true, pitch_um, notes)?;
+    let layout = mtx::layout(&positions, barcodes, true, pitch_um, report)?;
     let mut b = Builder::new(out, "spot-matrix", sample, layout.geometry)?;
     layout.add_spots(&mut b)?;
 
@@ -87,6 +88,7 @@ pub fn import(
     ensure!(shape.len() == 1 && features.shape()? == shape, "inconsistent molecule columns");
     let n = shape[0];
     let mut at = 0;
+    let (mut filtered, mut off_target) = (0u64, 0u64);
     while at < n {
         let len = (n - at).min(1 << 20);
         let spots = barcodes.read_numeric_slice_as::<u64>(&[at], &[len])?;
@@ -94,17 +96,21 @@ pub fn import(
         for (&spot, &key) in spots.iter().zip(&keys) {
             let i = usize::try_from(spot)?;
             let gene = genes.get(key as usize).context("invalid feature_idx")?;
-            if *keep.get(i).context("invalid barcode_idx")?
-                && let Some(gene) = gene
-            {
-                let [x, y] = layout.grid[i];
-                b.push(*gene, x, y, 1)?;
+            match gene {
+                _ if !*keep.get(i).context("invalid barcode_idx")? => filtered += 1,
+                None => off_target += 1,
+                Some(gene) => {
+                    let [x, y] = layout.grid[i];
+                    b.push(*gene, x, y, 1)?;
+                }
             }
         }
         at += len;
         progress.report(tr("读取分子表", "Reading molecules"), at as f32 / n as f32)?;
     }
-    notes.push(
+    report.removed("filtered_barcode", "umi", filtered, None);
+    report.removed("not_targeted", "umi", off_target, None);
+    report.push(
         tr(
             "仅计入通过过滤的捕获点和靶标基因，每个分子计一次。",
             "Counted one UMI per molecule for passing barcodes and target genes.",

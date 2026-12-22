@@ -9,7 +9,7 @@ use isov_core::metadata::{self, ColumnBuilder};
 use isov_core::{Problem, Progress};
 use rust_hdf5::H5File;
 
-use crate::Notes;
+use crate::Report;
 use crate::table;
 
 pub(crate) const ID: &[&str] = &[
@@ -24,7 +24,7 @@ fn space_ranger(id: &str) -> Option<&str> {
     digits.bytes().all(|b| b.is_ascii_digit()).then_some(if digits.is_empty() { "0" } else { digits })
 }
 
-pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, notes: &mut Notes) -> Result<()> {
+pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, report: &mut Report) -> Result<()> {
     let stage = tr("读取细胞 metadata", "Reading cell metadata");
     let header = table::header(path)?;
     // R 和 pandas 写出的行名列没有列名。
@@ -124,13 +124,15 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, note
                 total += 1;
                 without += !same.iter().any(|&i| seen[i as usize]) as usize;
             }
+            report.removed("unknown_cell", "metadata_rows", unknown, Some(layer));
+            report.removed("repeated_cell", "metadata_rows", repeated, Some(layer));
             for (n, what) in [
                 (without as u64, tr("个细胞没有 metadata", "cells have no metadata")),
                 (unknown, tr("行的编号不在边界图层里，已略去", "rows omitted: cell id not in the boundary layer")),
                 (repeated, tr("行的编号重复，以后出现的为准", "rows repeat a cell id; the last one is kept")),
             ] {
                 if n > 0 {
-                    notes.push(format!("{layer} ({total}): {n} {what}"));
+                    report.push(format!("{layer} ({total}): {n} {what}"));
                 }
             }
         }
@@ -145,7 +147,8 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, note
         written += done.len();
     }
     if !skipped.is_empty() {
-        notes.push(format!(
+        report.columns_not_imported(header.iter().filter(|h| skipped.contains(&h.as_str())));
+        report.push(format!(
             "{} {}",
             tr(
                 "这些列是空的，或文字取值超过 256 种，已略去：",
