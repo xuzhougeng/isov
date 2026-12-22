@@ -190,6 +190,49 @@ g = call("render", f, "--genes", "CD3D,TRAC", "--colors", "#1030f0", "-o", png)[
 assert [x["color"] for x in g] == ["#1030f0", one[1]["color"]], g
 print("layers and colors ok")
 
+# 按 metadata 着色：每个像素的颜色对应 mask 里那个细胞的类别，类别来自原始表格。
+def pixels(*args):
+    r = call("render", f, "--bbox", "0,0,600,600", "--px", mask.shape[0], "--image", "none", *args, "-o", png)
+    return r, np.asarray(Image.open(png)).astype(int)
+fill = ["--cells", "mask", "--color-by", "cell_type", "--mask-opacity", 1, "--contour-opacity", 0]
+r, flat = pixels(*fill)
+assert r["color_by"]["column"] == "cell_type" and r["color_by"]["kind"] == "category", r["color_by"]
+obs = pd.read_csv(data / "stereo.obs.csv", index_col=0)
+id_of = obs["cell_id"] if "cell_id" in obs else pd.Series(obs.index, obs.index)
+kind = dict(zip(id_of.astype(str), obs["cell_type"]))
+want = np.full((*mask.shape, 3), [5, 10, 18])
+for label, color in r["color_by"]["categories"]:
+    ids = [int(i) for i, k in kind.items() if k == label]
+    want[np.isin(mask, ids)] = [int(color[i:i+2], 16) for i in (1, 3, 5)]
+same = (np.abs(flat - want).max(-1) <= 1).mean()
+assert same > 0.97, same
+# 顺时针转 90°：与把图转 90° 相同。比例尺始终在右下角，不参与比较。
+_, turned = pixels(*fill, "--rotate", 90)
+same = (np.abs(turned - np.rot90(flat, -1)).max(-1) <= 1)[:-40]
+assert same.mean() > 0.99, same.mean()
+# 转 30° 后只统计真正在图上的 UMI。
+r = call("render", f, "--genes", "EPCAM", "--center", "300,280", "--size", 120, "--rotate", 30, "-o", png)
+q = call("query", f, "--genes", "EPCAM", "--limit", 10**9)["rows"]
+x, y, n = (np.array([row[i] for row in q]) for i in (1, 2, 3)); c, s = np.cos(np.pi / 6), np.sin(np.pi / 6)
+inside = (np.abs(c * (x - 300) - s * (y - 280)) < 60) & (np.abs(s * (x - 300) + c * (y - 280)) < 60)
+assert r["genes"][0]["umi_in_view"] == n[inside].sum() > 0, (r["genes"], n[inside].sum())
+
+# 保存的视野与写成参数画出来的图完全相同；参数可以覆盖它；数据文件可以和它一起移动。
+view = {"isov_view": 1, "file": "/gone/several.isov", "center_um": [300, 280], "size_um": 80, "width_um": 120, "rotate_degrees": 15,
+        "genes": [{"name": "T", "genes": ["CD3D", "TRAC"], "color": "#FF8800"}, {"genes": ["EPCAM"], "visible": False}],
+        "cells": "mask", "overlay": "Cellpose", "mask": True, "color_by": {"column": "cell_type", "hidden": [label]}}
+v = data / "view.json"; v.write_text(json.dumps(view))
+r = call("render", "--view", v, "-o", png); first = np.asarray(Image.open(png))
+assert r["size_px"] == [1200, 800] and dict(r["color_by"]["categories"])[label] is None and [g["marker_set"] for g in r["genes"]] == ["T"], r
+v.write_text(json.dumps({**view, "color_by": None, "mask": False, "overlay": None, "width_um": None}))
+r = call("render", "--view", v, "--color-by", "leiden", "-o", png)
+flags = ["--center", "300,280", "--size", 80, "--rotate", 15, "--markers", "T:CD3D,TRAC", "--colors", "#f80", "--cells", "mask"]
+a = np.asarray(Image.open(png)); r2 = call("render", f, *flags, "--color-by", "leiden", "-o", png)
+assert (a == np.asarray(Image.open(png))).all() and {**r, "output": 0} == {**r2, "output": 0}
+r = call("render", "--view", v, "--cells", "Cellpose", "--genes", "CD3D", "-o", png)
+assert r["cells"] == "Cellpose" and [g["gene"] for g in r["genes"]] == ["CD3D"]
+print("rotation, metadata colors and saved views ok")
+
 # 面向 agent 的约定：错误是带稳定错误码的 JSON，退出码可区分。
 def error(*args, code, exit_code):
     p = run(*args, ok=False)
@@ -211,6 +254,16 @@ error("add", f, "--cells", data / "mask.tif", code="duplicate_layer", exit_code=
 error("add", f, "--cells", f"A={data / 'mask.tif'}", "--cells", f"A={alt / 'mask.png'}", code="duplicate_layer", exit_code=3)
 error("render", f, "--genes", "CD3D", "--colors", "#f00,#0f0", "-o", png, code="too_many_colors", exit_code=3)
 error("render", f, "--cells-color", "red", "-o", png, code="invalid_arguments", exit_code=2)
+assert "cell_type" in error("render", f, "--color-by", "nope", "-o", png, code="column_not_found", exit_code=3)["hint"]
+error("render", f, "--cells", "none", "--color-by", "cell_type", "-o", png, code="layer_not_found", exit_code=3)
+error("render", f, "--overlay", "mask", "-o", png, code="duplicate_layer", exit_code=3)
+error("render", f, "--mask-opacity", 2, "-o", png, code="invalid_arguments", exit_code=2)
+error("render", "-o", png, code="invalid_arguments", exit_code=2)
+error("render", "--view", data / "cells.json", "-o", png, code="invalid_view", exit_code=3)
+v.write_text(json.dumps({**view, "file": "/gone/x.isov"}))
+error("render", "--view", v, "-o", png, code="file_not_found", exit_code=3)
+v.write_text(json.dumps({**view, "colour_by": "x"}))
+assert "colour_by" in error("render", "--view", v, "-o", png, code="invalid_view", exit_code=3)["message"]
 assert not list(data.glob("*.partial")), "失败后留下了临时文件"
 assert call("info", data / "hd")["import_command"][0] == "isov"
 assert call("query", f, "--genes", "EPCAM", "--limit", 5)["truncated"] is True

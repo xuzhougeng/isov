@@ -12,12 +12,14 @@ pub mod morton;
 pub mod pyramid;
 pub mod read;
 pub mod transcripts;
+pub mod view;
 
 use std::sync::Arc;
 
 pub use build::Builder;
 pub use layers::{Polygon, SegmentationWriter, create_image, set_image_window, set_pixel_transform, set_segmentation_source};
 pub use read::{Bin, CaptureLayer, Gene, GeneIndex, GeneSet, ImageInfo, IsovFile, Segmentation};
+pub use view::View;
 
 pub const VERSION: &str = "1.0";
 

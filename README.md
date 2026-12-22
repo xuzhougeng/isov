@@ -164,9 +164,7 @@ the molecule ID, gene and original values. This optional index uses extra tempor
 Reimport the original table to add it to older data. No boundary layer is required.
 
 Transcript hover queries use a small spatial index within each tile, so dense tiles do not need to scan every
-molecule. When a cell is under the pointer, **Focus cell** centers the view on its outline. Use **Save view…**
-to write the current center, scale, rotation, boundary layers, transcript coloring and visible genes to a JSON
-sidecar for a reproducible review.
+molecule. When a cell is under the pointer, **Focus cell** centers the view on its outline.
 
 For a second assignment method, add an `assignment_METHOD` column to the same table. With separate
 Parquet inputs, the optional [join script](scripts/join_assignments.py) uses PyArrow and a temporary
@@ -190,11 +188,16 @@ See the [format specification](docs/FORMAT.md#逐分子检查) for supported fie
 Click again to bring it back with the same color and genes.
 
 **Choose colors.** Click the dot next to a gene or a set of boundaries, then pick from the palette or type a color code
-such as `#FF8800`. Colors and drawing style last until you close the file and are not saved in it.
+such as `#FF8800`. Colors and drawing style are not saved in the data file; save a view to keep them.
 
 **Marker sets.** When single genes are too sparse, combine several markers into one color; UMIs at the same position
-are added up. Click "New marker set…", or type `Microglia: Csf1r, Cx3cr1, Tmem119` into the gene box. Marker sets last
-until you close the file and are not saved in it.
+are added up. Click "New marker set…", or type `Microglia: Csf1r, Cx3cr1, Tmem119` into the gene box. Marker sets are not
+saved in the data file; save a view to keep them.
+
+**Save a view and come back to it.** **Save view…** writes the place, rotation, genes, marker sets, colors, layers and
+metadata coloring to a small JSON file. Open it with **Open…** or drop it into the window to see the same picture again.
+To pass a finding on, send the JSON together with the `.isov` file: a view looks for its data next to itself when the
+original path is gone. `isov render --view isov-view.json -o view.png` draws it without opening the viewer.
 
 **Rotate the slide** to the orientation you are used to. Only the display changes; coordinates stay those of the file, in micrometers.
 
@@ -209,7 +212,8 @@ until you close the file and are not saved in it.
 | Hide boundaries and colors for a moment | Hold `Space` |
 | See a cell's identifier | Point at the cell |
 | Focus the hovered cell | Click **Focus cell** |
-| Save a reproducible view | Click **Save view…** |
+| Save a view | Click **Save view…** |
+| Return to a saved view | Open its JSON file, or drop it into the window |
 
 Gene names can be pasted several at a time, separated by commas.
 
@@ -231,6 +235,9 @@ isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 # Add the results of several programs under their own names, then draw one of them in a chosen color and style
 isov add s.isov --cells Cellpose=run1/mask.tif --cells StarDist=run2/mask.tif
 isov render s.isov --genes CD3D --colors '#FF8800' --cells StarDist --cells-style both --cells-color '#FFFF00' -o stardist.png
+
+# Color the cells by a metadata column and turn the slide; the result lists the color of each class
+isov render s.isov --color-by cell_type --rotate 30 -o types.png
 ```
 
 Let an agent find suspicious places, then hand the same place to a person:
@@ -239,8 +246,17 @@ Let an agent find suspicious places, then hand the same place to a person:
 isov-viewer s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80
 ```
 
+It works the other way round too. What a person saved with **Save view…** can be drawn as a figure, and a script can
+write views for a person to open. The fields are in the [format specification](docs/FORMAT.md#保存的视野).
+
+```bash
+isov render --view isov-view.json -o view.png
+isov-viewer isov-view.json
+```
+
 There are also `query` (expression records), `cells` (outlines and metadata), `genes` (find gene names) and `add` (add layers).
-The viewer takes the same `--markers`, `--colors`, `--cells`, `--cells-style` and `--cells-color`, plus `--color-by COLUMN` and `--rotate DEGREES`. `isov render` does not draw metadata colors or rotate yet.
+The viewer takes the same `--markers`, `--colors`, `--cells`, `--overlay`, `--cells-style`, `--cells-color`, `--color-by` and `--rotate`.
+`isov render` does not draw single transcripts or the total expression of all genes; `notes` in the result says so when a view shows them.
 
 The Windows zip includes `isov.exe`. The macOS disk image does not include `isov`; build it from source.
 

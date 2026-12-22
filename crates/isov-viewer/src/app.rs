@@ -9,6 +9,7 @@ use eframe::egui_wgpu;
 use isov_core::lang::tr;
 use isov_core::markers::{split_genes, split_set};
 use isov_core::metadata::Legend;
+use isov_core::view::{self, View};
 use isov_core::{Capture, IsovFile, Problem, SpotShape, display};
 
 use crate::Start;
@@ -34,9 +35,10 @@ struct Session {
     hover: Option<(Hover, String)>,
     /// 打开后要去的位置和视野高度。
     goto: Option<([f64; 2], f64)>,
-    /// Last canvas height in micrometers, used when saving a reproducible view.
-    view_size_um: f64,
-    view_saved: bool,
+    /// 上一帧画布的宽和高，微米，保存视野时用。
+    view_size_um: [f64; 2],
+    /// 上次保存视野的结果：文件名，或出错的原因。
+    view_saved: Option<Result<String, String>>,
 }
 
 /// 正在新建或修改的标记组。
@@ -264,11 +266,13 @@ impl App {
                     unknown.append(&mut s.unknown);
                 }
                 s.unknown = unknown;
-                s.angle = wrap_degrees(start.rotate);
+                if let Some(d) = start.rotate {
+                    s.angle = wrap_degrees(d);
+                }
                 if let Some(name) = &start.cells {
                     let names = &s.tiles.file().segmentations;
                     match names.iter().position(|n| n == name) {
-                        Some(i) => s.layers.cells = Some(i as u32),
+                        Some(i) => s.show_cells(Some(i as u32)),
                         None => {
                             let title = tr("没有这套细胞边界", "No such cell boundaries");
                             app.message = Some((format!("{title}: {name}"), names.join(", ")));
@@ -316,8 +320,8 @@ impl App {
                 if let Some([contour, mask]) = start.cells_style {
                     (s.layers.contour, s.layers.mask) = (contour, mask);
                 }
-                if let Some(layer) = s.layers.cells {
-                    s.layers.cell_colors[layer as usize] = start.cells_color;
+                if let (Some(layer), Some(c)) = (s.layers.cells, start.cells_color) {
+                    s.layers.cell_colors[layer as usize] = Some(c);
                 }
                 if let Some(name) = &start.color_by {
                     let layer = s.layers.cells.unwrap_or(0);
@@ -338,14 +342,28 @@ impl App {
                         }
                     }
                 }
-                s.goto = start.center.map(|c| (c, start.size.unwrap_or(100.0)));
+                if let Some(c) = start.center {
+                    s.goto = Some((c, start.size.or(s.goto.map(|g| g.1)).unwrap_or(100.0)));
+                }
             }
         }
         Ok(app)
     }
 
-    /// 打开 iSOV 文件；如果是平台原始数据，转到导入。
+    /// 打开 iSOV 文件或保存的视野；如果是平台原始数据，转到导入。
     fn open(&mut self, path: &Path, ctx: &egui::Context) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+            match View::read(path) {
+                Ok(Some(v)) => return self.open_view(path, &v, ctx),
+                Ok(None) => {}
+                Err(e) => {
+                    let hint = e.downcast_ref::<Problem>().map_or("", |p| &p.hint);
+                    let title = tr("打不开这个视野", "Cannot open this view");
+                    self.message = Some((title.into(), format!("{e:#}\n{hint}")));
+                    return;
+                }
+            }
+        }
         let opened = IsovFile::open(path).and_then(|f| Session::new(f, self.gpu.clone(), ctx));
         match opened {
             Ok(s) => {
@@ -360,8 +378,35 @@ impl App {
         }
     }
 
+    fn open_view(&mut self, path: &Path, v: &View, ctx: &egui::Context) {
+        // 数据文件挪走了也没关系：放在视野旁边，或者现在正开着，都能对上。
+        let current = self.session.as_ref().map(|s| s.tiles.file().path().to_owned());
+        let current = current.filter(|p| p.file_name().is_some_and(|n| *n == *v.file_name()));
+        let Some(file) = v.locate(path).or(current) else {
+            let title = tr("找不到这个视野的数据文件", "The data file of this view is missing");
+            let hint = tr(
+                "把数据文件放到视野文件旁边，或先打开数据文件，再打开这个视野。",
+                "Put the data file next to the view, or open the data file first and then the view.",
+            );
+            self.message = Some((title.into(), format!("{}\n\n{hint}", v.file.display())));
+            return;
+        };
+        // 重新打开，没有记在视野里的设置都回到默认，看到的才和保存时一样。
+        let old = self.session.take();
+        self.open(&file, ctx);
+        let Some(s) = &mut self.session else {
+            self.session = old;
+            return;
+        };
+        let problems = s.apply(v);
+        if !problems.is_empty() {
+            let title = tr("视野没有完全恢复", "The view was only partly restored");
+            self.message = Some((title.into(), problems.join("\n")));
+        }
+    }
+
     fn pick_file(&mut self, ctx: &egui::Context) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("iSOV", &["isov"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("iSOV", &["isov", "json"]).pick_file() {
             self.open(&p, ctx);
         }
     }
@@ -757,8 +802,8 @@ impl Session {
             next_color: 0,
             hover: None,
             goto: None,
-            view_size_um: 100.0,
-            view_saved: false,
+            view_size_um: [100.0; 2],
+            view_saved: None,
         })
     }
 
@@ -816,6 +861,19 @@ impl Session {
         self.layers.genes.len() - 1
     }
 
+    /// 换一套细胞边界，或都不显示。
+    fn show_cells(&mut self, layer: Option<u32>) {
+        let l = &mut self.layers;
+        if l.cells != layer {
+            // metadata 属于某一个边界图层。
+            l.colors = None;
+            if l.overlay == layer {
+                l.overlay = None;
+            }
+        }
+        l.cells = layer;
+    }
+
     fn color_by(&mut self, column: Option<Column>) {
         self.layers.colors = column.map(|column| CellColors {
             column,
@@ -865,15 +923,24 @@ impl Session {
             }
         });
         ui.horizontal(|ui| {
-            if ui.small_button(tr("保存视野…", "Save view…")).clicked() {
+            let save = ui.small_button(tr("保存视野…", "Save view…")).on_hover_text(tr(
+                "保存位置、基因、颜色和图层。以后用“打开…”或拖入窗口，就回到这个画面",
+                "Save the place, genes, colors and layers. Open the file or drop it here to return to this view",
+            ));
+            if save.clicked() {
                 self.save_view();
             }
             if ui.small_button(tr("聚焦细胞", "Focus cell")).clicked() {
                 self.focus_hover();
             }
         });
-        if self.view_saved {
-            ui.weak(tr("视野配置已保存", "View configuration saved"));
+        match &self.view_saved {
+            Some(Ok(name)) => drop(ui.weak(format!("{} {name}", tr("已保存", "Saved")))),
+            Some(Err(e)) => {
+                let text = format!("{} {e}", tr("没有保存：", "Not saved:"));
+                ui.label(RichText::new(text).color(ui.visuals().error_fg_color));
+            }
+            None => {}
         }
         ui.separator();
 
@@ -1394,7 +1461,7 @@ impl Session {
         let range = [whole.scale * 0.4, 400.0];
         self.navigate(ui, &response, rect, &mut camera, whole, range);
         self.camera = Some(camera);
-        self.view_size_um = rect.height() as f64 / camera.scale;
+        self.view_size_um = [rect.width(), rect.height()].map(|v| v as f64 / camera.scale);
         if camera.angle != angle {
             self.angle = wrap_degrees(camera.angle.to_degrees());
         }
@@ -1441,26 +1508,171 @@ impl Session {
     }
 
     fn save_view(&mut self) {
-        let Some(camera) = self.camera else { return };
+        let Some(view) = self.view() else { return };
         let Some(path) = rfd::FileDialog::new().set_file_name("isov-view.json").save_file() else {
             return;
         };
-        let file = self.tiles.file();
-        let transcript_color = self
-            .layers
-            .review
-            .and_then(|r| file.transcripts.as_ref().and_then(|t| t.columns.get(r.column)).cloned());
-        let state = serde_json::json!({
-            "file": file.path(),
-            "center_um": camera.center,
-            "size_um": self.view_size_um,
-            "rotate_degrees": self.angle,
-            "cells": self.layers.cells.map(|i| file.segmentations[i as usize].clone()),
-            "overlay": self.layers.overlay.map(|i| file.segmentations[i as usize].clone()),
-            "transcript_color": transcript_color,
-            "genes": self.layers.genes.iter().filter(|l| l.visible).map(|l| l.genes.iter().map(|&g| file.genes[g as usize].name.clone()).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.view_saved = Some(view.write(&path).map(|()| name).map_err(|e| format!("{e:#}")));
+    }
+
+    /// 现在的画面。[`Session::apply`] 是反过来。
+    fn view(&self) -> Option<View> {
+        let camera = self.camera?;
+        let (file, l) = (self.tiles.file(), &self.layers);
+        let cells = |i: u32| file.segmentations[i as usize].clone();
+        let gene = |&g: &u32| file.genes[g as usize].name.clone();
+        let columns = file.transcripts.as_ref().map_or(&[][..], |t| t.columns.as_slice());
+        let color_by = l.colors.as_ref().map(|c| {
+            let data = self.tiles.loaded_coloring(c.column);
+            let labels = match data.map(|d| &d.legend) {
+                Some(Legend::Labels(labels)) => labels.as_slice(),
+                _ => &[],
+            };
+            let hidden = labels.iter().enumerate().filter(|(i, _)| c.hidden.contains(i));
+            let kind = |d: &isov_core::metadata::Coloring| match d.values.is_category() {
+                true => view::Kind::Category,
+                false => view::Kind::Continuous,
+            };
+            view::ColorBy {
+                column: self.tiles.columns(c.column.layer)[c.column.index as usize].clone(),
+                visible: c.visible,
+                kind: data.filter(|_| c.column.flipped).map(kind),
+                hidden: hidden.map(|(_, (name, _))| name.clone()).collect(),
+            }
         });
-        self.view_saved = std::fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).is_ok();
+        let colors = file.segmentations.iter().zip(&l.cell_colors);
+        let [width, height] = self.view_size_um;
+        Some(View {
+            version: view::VERSION,
+            file: std::path::absolute(file.path()).unwrap_or_else(|_| file.path().to_owned()),
+            center_um: camera.center,
+            size_um: height,
+            width_um: Some(width),
+            rotate_degrees: self.angle,
+            genes: l
+                .genes
+                .iter()
+                .map(|g| view::Genes {
+                    name: g.name.clone(),
+                    genes: g.genes.iter().map(gene).collect(),
+                    color: Some(view::Color(g.color)),
+                    visible: g.visible,
+                })
+                .collect(),
+            dot_size: l.mark_scale,
+            image: Some(l.image.map(|i| file.images[i as usize].name.clone())),
+            image_opacity: l.image_opacity,
+            image_gain: l.image_gain,
+            density: Some(l.density),
+            cells: Some(l.cells.map(cells)),
+            overlay: l.overlay.map(cells),
+            cells_colors: colors.filter_map(|(n, c)| Some((n.clone(), view::Color((*c)?)))).collect(),
+            contour: l.contour,
+            contour_opacity: l.contour_opacity,
+            mask: l.mask,
+            mask_opacity: l.mask_opacity,
+            color_by,
+            transcript_color: l.review.map(|r| columns[r.column].clone()),
+            compare_assignment: l.review.and_then(|r| r.other).map(|i| columns[i].clone()),
+            shared_cell_ids: l.review.is_some_and(|r| r.shared_ids),
+        })
+    }
+
+    /// 在刚打开的文件上恢复一个视野。文件里没有的内容跳过，并逐条说明。
+    fn apply(&mut self, v: &View) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut missing = Vec::new();
+        for (i, set) in v.genes.iter().enumerate() {
+            let find = |n: &String| self.tiles.file().find_gene(n).ok_or(n.clone());
+            let (mut genes, mut unknown) = (Vec::new(), Vec::new());
+            for name in &set.genes {
+                match find(name) {
+                    Ok(g) if genes.contains(&g) => {}
+                    Ok(g) => genes.push(g),
+                    Err(n) => unknown.push(n),
+                }
+            }
+            missing.append(&mut unknown);
+            if !genes.is_empty() {
+                let at = self.add_layer(set.name.clone(), genes);
+                let l = &mut self.layers.genes[at];
+                l.color = set.color.map_or(display::PALETTE[i % display::PALETTE.len()], |c| c.0);
+                l.visible = set.visible;
+            }
+        }
+        if !missing.is_empty() {
+            problems.push(format!("{} {}", tr("没有这些基因：", "Not in this file:"), missing.join(", ")));
+        }
+
+        let file = self.tiles.file();
+        let mut find = |names: &[String], wanted: &str, zh: &'static str, en: &'static str| {
+            let at = names.iter().position(|n| n == wanted).map(|i| i as u32);
+            if at.is_none() {
+                problems.push(format!("{} {wanted}", tr(zh, en)));
+            }
+            at
+        };
+        let (no_cells_zh, no_cells) = ("没有这套细胞边界：", "No such cell boundaries:");
+        let images: Vec<String> = file.images.iter().map(|i| i.name.clone()).collect();
+        let l = &mut self.layers;
+        if let Some(image) = &v.image {
+            l.image = image.as_ref().and_then(|n| find(&images, n, "没有这张染色图：", "No such stain image:"));
+        }
+        if let Some(cells) = &v.cells {
+            l.cells = cells.as_ref().and_then(|n| find(&file.segmentations, n, no_cells_zh, no_cells));
+        }
+        let overlay = v.overlay.as_ref().and_then(|n| find(&file.segmentations, n, no_cells_zh, no_cells));
+        l.overlay = overlay.filter(|i| Some(*i) != l.cells);
+        for (name, color) in &v.cells_colors {
+            if let Some(i) = find(&file.segmentations, name, no_cells_zh, no_cells) {
+                l.cell_colors[i as usize] = Some(color.0);
+            }
+        }
+        l.density = v.density.unwrap_or(l.density);
+        // 与面板上滑块的范围一致。
+        l.mark_scale = v.dot_size.clamp(0.5, 4.0);
+        l.image_gain = v.image_gain.clamp(0.25, 8.0);
+        (l.image_opacity, l.contour_opacity, l.mask_opacity) = (v.image_opacity, v.contour_opacity, v.mask_opacity);
+        (l.contour, l.mask) = (v.contour, v.mask);
+
+        if let (Some(c), Some(layer)) = (&v.color_by, l.cells) {
+            let columns = self.tiles.columns(layer);
+            match columns.iter().position(|n| n.eq_ignore_ascii_case(&c.column)) {
+                Some(i) => {
+                    let mut flipped = false;
+                    let mut hidden = Vec::new();
+                    // 分类的名称和看法要看数据才知道，平时留给后台去读。
+                    if c.kind.is_some() || !c.hidden.is_empty() {
+                        match file.metadata(&file.segmentations[layer as usize], &columns[i]) {
+                            Ok(values) => {
+                                flipped = c.flips(&values) && values.flipped().is_some();
+                                hidden = c.apply(values).1;
+                            }
+                            Err(e) => problems.push(format!("{e:#}")),
+                        }
+                    }
+                    let column = Column { layer, index: i as u32, flipped };
+                    l.colors =
+                        Some(CellColors { column, visible: c.visible, hidden: hidden.into_iter().collect(), lut: None });
+                }
+                None => {
+                    problems.push(format!("{} {}", tr("没有这一列 metadata：", "No such metadata column:"), c.column))
+                }
+            }
+        }
+        if let Some(name) = &v.transcript_color {
+            let columns = file.transcripts.as_ref().map_or(&[][..], |t| t.columns.as_slice());
+            l.review = crate::review::Review::resolve(columns, name, v.compare_assignment.as_deref(), v.shared_cell_ids);
+            if l.review.is_none() {
+                let title = tr("转录本列不可用或无法比较：", "Unavailable or incompatible transcript columns:");
+                let names = [Some(name), v.compare_assignment.as_ref()];
+                problems.push(format!("{title} {}", names.into_iter().flatten().cloned().collect::<Vec<_>>().join(", ")));
+            }
+        }
+        self.angle = wrap_degrees(v.rotate_degrees);
+        self.goto = Some((v.center_um, v.size_um));
+        problems
     }
 
     /// 数据读到以后，或隐藏的分类变化后，重建色表。
@@ -2199,6 +2411,109 @@ mod tests {
         let genes = &h.state().session.as_ref().unwrap().layers.genes;
         assert_eq!(genes.len(), 1);
         assert!(genes[0].visible);
+        drop(h);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 保存视野后重新打开，设置和画面都与保存时相同；数据文件和视野一起挪走也一样。
+    #[test]
+    fn saved_view_reopens_as_it_was() {
+        let _lang = language::lock_english();
+        let dir = std::env::temp_dir().join(format!("isov-viewer-view-{}", std::process::id()));
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let (gem, cells) = data(&old);
+        std::fs::write(old.join("obs.csv"), "cell_id,cluster\n71,1\n72,2\n").unwrap();
+        let ring = "[[39,15],[53,15],[53,45],[39,45],[39,15]]";
+        let other = old.join("other.geojson");
+        std::fs::write(&other, format!(r#"[{{"id":1,"geometry":{{"type":"Polygon","coordinates":[{ring}]}}}}]"#)).unwrap();
+        let mut job = isov_import::Job::new(gem, old.join("s.isov"));
+        job.cells = vec![isov_import::Layer::new(cells), isov_import::Layer::new(other)];
+        job.metadata = vec![isov_import::Metadata { path: old.join("obs.csv"), layer: Some("cells".into()) }];
+        isov_import::run(&job, &isov_core::Progress::none()).unwrap();
+
+        let open = |start: Start| {
+            Harness::builder()
+                .with_size(Vec2::new(1200.0, 800.0))
+                .wgpu()
+                .build_eframe(|cc| App::new(cc, start).unwrap())
+        };
+        let file = |p: PathBuf| Start { file: Some(p), ..Default::default() };
+        let idle = |a: &App| a.session.as_ref().is_some_and(|s| s.tiles.idle());
+        let mut h = open(file(job.output.clone()));
+        let s = h.state_mut().session.as_mut().unwrap();
+        s.add_genes("T: CD3D, VIM");
+        s.add_genes("EPCAM");
+        (s.layers.genes[0].color, s.layers.genes[1].visible) = ([255, 0, 0], false);
+        s.show_cells(Some(0));
+        s.layers.overlay = Some(1);
+        s.layers.cell_colors[1] = Some([0, 255, 255]);
+        (s.layers.density, s.layers.mark_scale, s.layers.mask_opacity) = (false, 1.5, 0.75);
+        // 只有两个细胞，编号被当成了数值：改按分类看，再隐藏其中一类。
+        s.color_by(Some(Column { layer: 0, index: 0, flipped: true }));
+        (s.angle, s.goto) = (30.0, Some(([20.0, 15.0], 36.0)));
+        settle(&mut h, "tiles", idle);
+        let s = h.state_mut().session.as_mut().unwrap();
+        let hide = match &s.tiles.loaded_coloring(Column { layer: 0, index: 0, flipped: true }).unwrap().legend {
+            Legend::Labels(l) => l.iter().position(|l| l.0 == "2"),
+            Legend::Range(_) => None,
+        };
+        let colors = s.layers.colors.as_mut().unwrap();
+        colors.hidden.extend(hide);
+        assert_eq!(colors.hidden.len(), 1);
+        colors.lut = None;
+        settle(&mut h, "tiles", idle);
+        let saved = h.state().session.as_ref().unwrap().view().unwrap();
+        let before = h.render().unwrap();
+        saved.write(&new.join("v.json")).unwrap();
+        assert_eq!((saved.file.is_absolute(), saved.size_um.round()), (true, 36.0));
+        drop(h);
+        std::fs::rename(&job.output, new.join("s.isov")).unwrap();
+
+        let mut h = open(file(new.join("v.json")));
+        settle(&mut h, "reopen", idle);
+        assert!(h.state().message.is_none(), "{:?}", h.state().message);
+        let again = h.state().session.as_ref().unwrap().view().unwrap();
+        assert_eq!(again, View { file: new.join("s.isov"), ..saved.clone() });
+        let after = h.render().unwrap();
+        let differ = before.pixels().zip(after.pixels()).filter(|(a, b)| a != b).count();
+        assert_eq!((before.dimensions(), differ), (after.dimensions(), 0));
+
+        // 命令行的选项加在视野之上；换了边界图层，原来的着色就不适用了。
+        drop(h);
+        let start = Start { cells: Some("other".into()), center: Some([10.0, 12.0]), ..file(new.join("v.json")) };
+        let mut h = open(start);
+        settle(&mut h, "override", idle);
+        let v = h.state().session.as_ref().unwrap().view().unwrap();
+        assert_eq!((v.center_um, v.size_um.round(), v.rotate_degrees), ([10.0, 12.0], 36.0, 30.0));
+        assert_eq!((v.cells, v.overlay, v.color_by), (Some(Some("other".into())), None, None));
+
+        // 已经打开的文件，拖入别处的视野也能对上；缺的内容逐条指出，其余照常恢复。
+        let mut edited = saved.clone();
+        edited.file = "/gone/s.isov".into();
+        edited.genes[0].genes.push("NOPE".into());
+        edited.overlay = Some("StarDist".into());
+        edited.write(&dir.join("edited.json")).unwrap();
+        let drop_in = |h: &mut Harness<'_, App>, path: PathBuf| {
+            h.input_mut().dropped_files.push(egui::DroppedFile { path: Some(path), ..Default::default() });
+            h.step();
+            h.input_mut().dropped_files.clear();
+        };
+        drop_in(&mut h, dir.join("edited.json"));
+        let text = h.state().message.as_ref().unwrap().1.clone();
+        assert!(text.contains("NOPE") && text.contains("StarDist"), "{text}");
+        settle(&mut h, "partial", idle);
+        let v = h.state().session.as_ref().unwrap().view().unwrap();
+        assert_eq!((v.genes, v.overlay, v.color_by), (saved.genes, None, saved.color_by));
+
+        // 找不到数据时说明原因，原来打开的文件不受影响。
+        h.state_mut().message = None;
+        edited.file = "/gone/other.isov".into();
+        edited.write(&dir.join("edited.json")).unwrap();
+        drop_in(&mut h, dir.join("edited.json"));
+        assert!(h.state().message.as_ref().unwrap().1.contains("/gone/other.isov"));
+        assert!(h.state().session.is_some());
         drop(h);
         std::fs::remove_dir_all(&dir).unwrap();
     }
