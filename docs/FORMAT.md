@@ -312,6 +312,8 @@ metadata 属于某一个细胞边界图层，因为不同的分割得到的是�
 
 ## 用 Python 读取一个基因
 
+[Python 包](../python/README.md)可以直接读取，并与 SpatialData 互转。下面的例子只用 h5py。
+
 ```python
 import h5py, numpy as np
 

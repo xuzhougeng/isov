@@ -6,6 +6,7 @@ mod atera;
 mod cosmx;
 mod folders;
 mod gef;
+mod h5ad;
 mod image;
 mod mask;
 mod merfish;
@@ -251,7 +252,7 @@ pub fn stem(path: &Path) -> String {
     while let Some((head, ext)) = name.rsplit_once('.') {
         let known = [
             "gz", "gem", "gef", "cellbin", "tissue", "raw", "isov", "h5", "tif", "tiff", "ome", "png", "jpg", "jpeg",
-            "csv", "tsv", "txt", "parquet", "geojson", "json",
+            "csv", "tsv", "txt", "parquet", "geojson", "json", "h5ad",
         ];
         if head.is_empty() || !known.contains(&ext.to_lowercase().as_str()) {
             break;
@@ -468,6 +469,29 @@ pub fn detect(path: &Path) -> Result<Detected> {
             folders::companions(d);
         }
         return Ok(d.clone());
+    }
+    if h5ad::is_h5ad(path) {
+        bail!(Problem::new(
+            "unrecognized_input",
+            tr(
+                "AnnData 只有每个细胞的计数，没有原始表达位置，不能作为表达导入",
+                "AnnData holds counts per cell without the original positions, so it cannot be imported as expression"
+            ),
+            tr(
+                "先导入原始数据和细胞边界，再把这个 .h5ad 作为 metadata 添加",
+                "import the raw data with cell boundaries, then add this .h5ad with --metadata"
+            ),
+        ));
+    }
+    if ["zarr.json", ".zattrs", ".zgroup"].iter().any(|n| path.join(n).is_file()) {
+        bail!(Problem::new(
+            "unrecognized_input",
+            format!("{}: {}", tr("这是 Zarr 数据，可能是 SpatialData", "this is a Zarr store, possibly SpatialData"), path.display()),
+            tr(
+                "SpatialData 用 Python 转换：isov.from_spatialdata(sdata, \"s.isov\", um_per_unit=...)",
+                "convert SpatialData in Python: isov.from_spatialdata(sdata, \"s.isov\", um_per_unit=...)"
+            ),
+        ));
     }
     bail!(Problem::new(
         "unrecognized_input",

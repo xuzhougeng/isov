@@ -7,6 +7,8 @@
   - Exon counts of Stereo-seq GEM and GEF files are kept in `/records/exon`. They used to be dropped without a note.
 - `isov validate FILE` checks a file against the format specification and reads every record.
 - `examples/format` holds two small reference files for programs that read or write the format.
+- A Python package in `python` reads iSOV files and converts them to and from SpatialData. It is not on PyPI yet.
+- Cell metadata can be read from an AnnData `.h5ad` file, with `--metadata` and in the viewer. Columns stored as categories stay categories.
 - The code is now under the MIT License, and the format specification under CC BY 4.0.
 - Saved views can be opened again. **Save view…** used to write a JSON file that nothing could read. Open it, drop it into the window, or pass it to `isov-viewer`. A view now also keeps marker set names, colors, hidden genes, the stain settings, boundary style, metadata coloring and assignment comparison. Views saved by 0.2.0 still open.
 - `isov render --view JSON` draws a saved view.

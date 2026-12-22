@@ -187,7 +187,7 @@ isov-viewer demo.isov --genes CD3D,TRAC,EPCAM --center 281,202 --size 85</code><
 <tbody>
 <tr><td>Stain image</td><td>TIFF (first page), PNG or JPEG in 8- or 16-bit gray or 8-bit RGB. JPEG 2000 TIFF (compression 34712) supports 8- and 16-bit grayscale</td></tr>
 <tr><td>Cell boundaries</td><td>Label or binary mask (TIFF, PNG), GeoJSON, cellbin GEF, or a vertex table (csv, parquet) with a cell id, x and y. Label images exported from Cellpose, StarDist and similar tools work directly</td></tr>
-<tr><td>Cell metadata</td><td>csv or tsv, optionally gzipped, or parquet; one row per cell. In scanpy, <code>adata.obs.to_csv("obs.csv")</code> is enough</td></tr>
+<tr><td>Cell metadata</td><td>csv or tsv, optionally gzipped, or parquet; one row per cell. Or an AnnData <code>.h5ad</code> file, of which <code>obs</code> is read. In scanpy, <code>adata.obs.to_csv("obs.csv")</code> is enough</td></tr>
 </tbody></table></div>
 
 <h3>Where images and masks are placed</h3>
@@ -512,6 +512,7 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 <p>Metadata belongs to one boundary layer, because a different segmentation yields different cells. A <code>/</code> in a column name is written as <code>_</code>. <code>kind</code> is only the default view, and readers may let the user switch it. Colors, opacity and drawing style are not stored.</p>
 
 <h3>Read a gene with Python</h3>
+<p>The <a href="https://github.com/xuzhougeng/isov/blob/main/python/README.md">Python package</a> reads iSOV files and converts them to and from SpatialData. The examples below need only h5py.</p>
 <pre><code class="py">import h5py, numpy as np
 
 def morton_decode(c):
