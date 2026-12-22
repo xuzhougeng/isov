@@ -41,10 +41,17 @@ fn sample(path: &std::path::Path, tile_size: u32, sort_records: usize) -> Truth 
     truth
 }
 
+/// 写出的每个文件都应当符合规范。
+fn assert_valid(path: &std::path::Path) {
+    let r = validate::validate(path, &Progress::none()).unwrap();
+    assert!(r.is_valid(), "{:?}", r.errors);
+}
+
 fn check(tile_size: u32, sort_records: usize) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.isov");
     let truth = sample(&path, tile_size, sort_records);
+    assert_valid(&path);
     let f = IsovFile::open(&path).unwrap();
     assert_eq!((f.width, f.height), (3000, 1900));
     assert_eq!(f.total_count, truth.values().sum::<u64>());
@@ -182,6 +189,7 @@ fn images_and_segmentations_append_later() {
     let f = IsovFile::open(&path).unwrap();
     assert_eq!(f.cell_centers("vendor").unwrap(), centers);
     assert_eq!(f.segmentation_source("vendor").as_deref(), Some("mask.tif"));
+    assert_valid(&path);
     // 追加图层不影响已有表达。
     assert_eq!(f.genes.len(), 7);
 }
@@ -213,6 +221,7 @@ fn capture_spots() {
             }
         }
         b.finish(&Progress::none()).unwrap();
+        assert_valid(&path);
         let f = IsovFile::open(&path).unwrap();
         assert_eq!((f.width, f.height, f.total_count, f.n_records), (100, 100, 3, 1));
         let at = |x: f64, y: f64| f.capture_at([(x + 0.5) * 0.5, (y + 0.5) * 0.5]).unwrap().unwrap();
@@ -227,4 +236,83 @@ fn capture_spots() {
     sample(&path, 64, 1 << 20);
     let f = IsovFile::open(&path).unwrap();
     assert!(f.capture.is_none() && f.capture_at([1.0, 1.0]).unwrap().is_none());
+}
+
+/// 外显子计数和 UMI 一起排序、合并和拆分。单次推送和累加后都可能超过 16 位。
+#[test]
+fn exon_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    for sort_records in [1024, 1 << 20] {
+        let path = dir.path().join(format!("e{sort_records}.isov"));
+        let mut b = Builder::new(&path, "test", "s", geometry(256)).unwrap().sort_records(sort_records).with_exon();
+        for g in 0..3 {
+            b.add_gene(&format!("g{g}"), &format!("G{g}"));
+        }
+        let mut rng = Rng(3);
+        let mut truth: BTreeMap<(u32, u32, u32), (u64, u64)> = BTreeMap::new();
+        for i in 0..20_000u32 {
+            let (g, x, y) = (rng.next(2), rng.next(300), rng.next(300));
+            let (x, y, count) = match i % 100 {
+                0 => (7, 7, 60_000),
+                1 => (8, 8, 200_000),
+                _ => (x, y, 1 + rng.next(4)),
+            };
+            let exon = rng.next(count + 1);
+            b.push_exon(g, x, y, count, exon).unwrap();
+            b.push_capture(x, y, Capture::InTissue).unwrap();
+            let t = truth.entry((g, x, y)).or_default();
+            *t = (t.0 + count as u64, t.1 + exon as u64);
+        }
+        assert!(b.push_exon(0, 1, 1, 2, 3).is_err() && b.push(0, 1, 1, 2).is_err());
+        b.finish(&Progress::none()).unwrap();
+        assert_valid(&path);
+
+        let f = IsovFile::open(&path).unwrap();
+        assert_eq!(f.total_count, truth.values().map(|t| t.0).sum::<u64>());
+        assert_eq!(f.exon_count, Some(truth.values().map(|t| t.1).sum()));
+        let h5 = H5File::open(&path).unwrap();
+        let read = |name: &str| h5.dataset(name).unwrap().read_raw::<u8>().unwrap();
+        let (count, exon) = (read("records/count"), read("records/exon"));
+        let pos = h5.dataset("records/pos").unwrap().read_raw::<u16>().unwrap();
+        let [tile, n] = ["tile", "n"].map(|k| h5.dataset(&format!("blocks/{k}")).unwrap().read_raw::<u32>().unwrap());
+        let block_ptr = h5.dataset("genes/block_ptr").unwrap().read_raw::<u64>().unwrap();
+        let mut got: BTreeMap<(u32, u32, u32), (u64, u64)> = BTreeMap::new();
+        let mut at = 0;
+        for g in 0..3 {
+            for b in block_ptr[g] as usize..block_ptr[g + 1] as usize {
+                let (tx, ty) = morton::decode(tile[b]);
+                for _ in 0..n[b] {
+                    let key = (g as u32, tx * 256 + pos[at] as u32 % 256, ty * 256 + pos[at] as u32 / 256);
+                    let t = got.entry(key).or_default();
+                    *t = (t.0 + count[at] as u64, t.1 + exon[at] as u64);
+                    at += 1;
+                }
+            }
+        }
+        assert_eq!(got, truth);
+    }
+}
+
+/// 没有外显子信息和外显子为零是两回事。
+#[test]
+fn origin_is_recorded_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.isov");
+    sample(&path, 256, 100_000);
+    assert_eq!(IsovFile::open(&path).unwrap().exon_count, None);
+    assert!(IsovFile::open(&path).unwrap().provenance().unwrap().is_empty());
+    let r = validate::validate(&path, &Progress::none()).unwrap();
+    assert_eq!(r.warnings.iter().map(|w| w.code).collect::<Vec<_>>(), ["unknown_origin"]);
+    let file = H5File::open_rw(&path).unwrap();
+    // 超过十条时按数字而不是文字排序。
+    for i in 0..12 {
+        let step = provenance::Step { action: "import", software: format!("测试 {i}"), ..Default::default() };
+        provenance::append(&file, &step).unwrap();
+    }
+    file.close().unwrap();
+    let steps = IsovFile::open(&path).unwrap().provenance().unwrap();
+    let names: Vec<_> = steps.iter().map(|s| s["software"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(names, (0..12).map(|i| format!("测试 {i}")).collect::<Vec<_>>());
+    let r = validate::validate(&path, &Progress::none()).unwrap();
+    assert!(r.is_valid() && r.warnings.is_empty());
 }

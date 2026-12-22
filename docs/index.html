@@ -296,6 +296,7 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 <thead><tr><th>Command</th><th>What it does</th></tr></thead>
 <tbody>
 <tr><td><code>isov info PATH</code></td><td>Describes an iSOV file, or identifies raw data and gives the import command</td></tr>
+<tr><td><code>isov validate FILE</code></td><td><a href="#validate">Checks a file</a> against the format specification, reading every record</td></tr>
 <tr><td><code>isov import INPUT -o OUT</code></td><td>Converts raw platform data into one iSOV file</td></tr>
 <tr><td><code>isov add FILE</code></td><td>Adds stain images, boundaries or metadata to an existing file</td></tr>
 <tr><td><code>isov genes FILE</code></td><td>Lists genes by total UMI</td></tr>
@@ -384,7 +385,9 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 
 <section id="format">
 <h2>File format</h2>
-<p>An <code>.isov</code> file is standard HDF5, format version 1.0. It uses only the built-in shuffle and deflate filters, so h5py, rhdf5 in R and other HDF5 libraries read it without plugins. This section describes the same format as the Chinese <a href="FORMAT.md">FORMAT.md</a>.</p>
+<p>An <code>.isov</code> file is standard HDF5, format version 1.1. It uses only the built-in shuffle and deflate filters, so h5py, rhdf5 in R and other HDF5 libraries read it without plugins. This section describes the same format as the Chinese <a href="FORMAT.md">FORMAT.md</a>.</p>
+
+<p>The specification is published under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, and any program may read and write the format. A minor version only adds parts that can be ignored, so programs and files with the same major version work together. Readers ignore groups, datasets and attributes they do not know. Version 1.1 added <code>/provenance</code>, <code>/records/exon</code> and <code>/genes/exon_total</code>.</p>
 
 <h3>Coordinates</h3>
 <ul>
@@ -396,7 +399,7 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 
 <h3>Structure</h3>
 <p>G is the number of genes, B of blocks, N of records, T of tiles with capture spots, P of capture spots, C of cells, V of vertices and K of categories.</p>
-<pre><code>/                      attributes format="iSOV", version="1.0", platform, sample,
+<pre><code>/                      attributes format="iSOV", version="1.1", platform, sample,
                             unit_um, origin_um[2], width, height, tile_size,
                             spot_shape ("square" | "circle" | "point"), spot_um,
                             n_records, total_count,
@@ -405,6 +408,7 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 /genes
     id, name           string [G]
     total              u64 [G]      total UMIs of the gene
+    exon_total         u64 [G]      optional, UMIs in exons. Present together with /records/exon
     record_ptr         u64 [G+1]    range of the gene in /records
     block_ptr          u64 [G+1]    range of the gene in /blocks
 /blocks                gene × tile index, one entry per non-empty combination
@@ -413,6 +417,7 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 /records               raw expression, the only authoritative data
     pos                u16 or u32 [N]   position in the tile = ly * tile_size + lx
     count              u8 [N]
+    exon               u8 [N]       optional, how many of count lie in exons, at most count
 /density               UMI sum over all genes, as a pyramid
     attributes base_level, n_levels
     level_&lt;k&gt;          u32 [h, w]   each cell covers 2^k × 2^k grid cells
@@ -440,7 +445,11 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
         attribute kind ("continuous" | "category")
         value          f32 [C]      continuous only. NaN = no data
         label          string [K]   category only. Names of the classes, K ≤ 256
-        code           u16 [C]      category only. Index into label, 65535 = no data</code></pre>
+        code           u16 [C]      category only. Index into label, 65535 = no data
+/transcripts           optional index of single molecules, see <a href="FORMAT.md">FORMAT.md</a>
+/provenance            where the file comes from, one entry per write
+    &lt;n&gt;                string [1]   numbered from 0, a JSON object</code></pre>
+<p>Attributes that hold a length, a distance or a transform (<code>*_um</code>, <code>transform</code>, <code>pixel_transform</code>, <code>window</code>) are floating-point numbers, and all other numeric attributes are integers. Datasets have exactly the types above, in little-endian order. Strings are UTF-8, of fixed or variable length.</p>
 <p><code>transform = [a, b, c, d, e, f]</code> maps image pixels to micrometers: <code>x = a*px + b*py + c</code>, <code>y = d*px + e*py + f</code>.</p>
 
 <h3>Order of records</h3>
@@ -453,6 +462,30 @@ isov-viewer s.isov --markers 'T cell:CD3D,CD3E,TRAC' --genes EPCAM --center 5200
 
 <h3>Counts are additive</h3>
 <p>The same gene may have several records at the same position, and the true count is their sum. That is why <code>count</code> can stay a uint8: a count of 300 is stored as 255 + 45. <b>Readers must add records up, never overwrite.</b></p>
+
+<h3>Exon counts</h3>
+<p>Stereo-seq GEM (<code>ExonCount</code>) and GEF (<code>geneExp/bin1/exon</code>) files say how many UMIs lie in exons. <code>/records/exon</code> has one value per record and is additive like <code>count</code>. Without it, the raw data <b>did not say</b>; readers must not treat that as zero. The viewer does not use it yet.</p>
+
+<h3 id="provenance">Provenance</h3>
+<p>Importing writes <code>/provenance/0</code>, and every later addition of layers adds an entry. An entry is a JSON object; only <code>action</code> is required.</p>
+<pre><code>{"action": "import", "software": "isov 0.3.0", "time": "2026-12-22T08:30:00Z",
+ "source_format": "transcripts",
+ "inputs": [{"role": "expression", "file": "transcripts.parquet", "bytes": 4404019}],
+ "parameters": {"min_qv": 20.0, "unit_um": 1.0},
+ "removed": [{"reason": "low_quality", "unit": "transcripts", "n": 15461}],
+ "columns_not_imported": ["transcript_id", "qv"],
+ "notes": ["transcripts with QV &lt; 20 omitted: 15461"]}</code></pre>
+<ul>
+<li><code>inputs</code> holds file names, or paths relative to the imported folder. Full paths are <b>not</b> stored, because they often contain names of people and projects.</li>
+<li><code>assumed</code> lists the <code>parameters</code> that are only defaults of the software. The raw files gave no evidence for them, so check them before use.</li>
+<li><code>removed</code> lists what was left out on purpose, with one of these reasons: <code>low_quality</code>, <code>not_a_gene</code>, <code>not_targeted</code>, <code>filtered_barcode</code>, <code>no_cell</code>, <code>no_position</code>, <code>exon_exceeds_count</code>, <code>invalid_outline</code>, <code>unknown_cell</code> or <code>repeated_cell</code>.</li>
+<li><code>columns_not_imported</code> lists columns of the raw table that are not in the file.</li>
+<li><code>notes</code> are for people, in the language of the interface at the time.</li>
+</ul>
+
+<h3 id="validate">Checking a file</h3>
+<p><code>isov validate FILE</code> compares a file with this specification and reads every record: structure, types, lengths, indexes, order, totals and bounds. Use it to test other programs that write the format. The result has <code>valid</code>, <code>errors</code>, <code>warnings</code> and the numbers <code>checked</code>. Each finding has a stable <code>code</code>, the place <code>at</code>, a <code>message</code> and a <code>count</code>. The exit code is 3 for an invalid file. It checks whether the file is consistent, not whether the data are right, and it does not decode image pixels.</p>
+<p>The folder <a href="https://github.com/xuzhougeng/isov/tree/main/examples/format"><code>examples/format</code></a> holds two small reference files, written by <a href="https://github.com/xuzhougeng/isov/blob/main/tests/interop/conformance.py">a script</a> that uses only h5py and none of the iSOV code. <code>minimal.isov</code> has only the required parts and <code>full.isov</code> has every optional part.</p>
 
 <h3>Capture spots</h3>
 <p><code>/records</code> holds only non-zero counts, so expression alone cannot explain an empty area:</p>

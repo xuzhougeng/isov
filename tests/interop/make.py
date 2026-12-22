@@ -62,10 +62,13 @@ tifffile.imwrite(out / "mask.tif", mask, compression="lzw")
 
 # ---- Stereo-seq GEM / GEF / cellbin ----
 d = lattice(0.5); save_truth("stereo", d, 0.5)
+# 外显子 UMI 是每条记录 UMI 的一部分。用单独的随机数，不影响其他平台的数据。
+d["e"] = np.random.default_rng(7).binomial(d.n, 0.7)
+pd.DataFrame({"gene": [GENES[i] for i in d.g], "x": (d.x + .5) * .5, "y": (d.y + .5) * .5, "n": d.e}).to_parquet(out / "stereo.exon.truth.parquet")
 with gzip.open(out / "stereo.gem.gz", "wt") as f:
     f.write("#FileFormat=GEMv0.2\n#BinSize=1\n#OffsetX=0\n#OffsetY=0\ngeneID\tgeneName\tx\ty\tMIDCount\tExonCount\n")
     s = d.sample(frac=1, random_state=0)
-    for a, b, c, n in zip(s.g, s.x, s.y, s.n): f.write(f"ENS{a:05}\t{GENES[a]}\t{b}\t{c}\t{n}\t0\n")
+    for a, b, c, n, e in zip(s.g, s.x, s.y, s.n, s.e): f.write(f"ENS{a:05}\t{GENES[a]}\t{b}\t{c}\t{n}\t{e}\n")
 s = d.sort_values("g", kind="stable")
 cnt = np.bincount(s.g, minlength=len(GENES))
 with h5py.File(out / "stereo.gef", "w", libver="earliest") as f:
@@ -73,6 +76,7 @@ with h5py.File(out / "stereo.gef", "w", libver="earliest") as f:
     k = np.zeros(len(GENES), [("geneID", "S64"), ("geneName", "S64"), ("offset", "<u4"), ("count", "<u4")])
     k["geneID"] = [f"ENS{i:05}" for i in range(len(GENES))]; k["geneName"] = GENES; k["count"] = cnt; k["offset"] = np.r_[0, np.cumsum(cnt)[:-1]]
     f.create_dataset("geneExp/bin1/expression", data=e, chunks=(5000,), compression="gzip")
+    f.create_dataset("geneExp/bin1/exon", data=s.e.to_numpy("u1"), chunks=(5000,), compression="gzip")
     f.create_dataset("geneExp/bin1/gene", data=k, chunks=(20,), compression="gzip")
 ang = np.linspace(0, 2 * np.pi, 16, endpoint=False)
 with h5py.File(out / "stereo.cellbin.gef", "w") as f:

@@ -83,9 +83,10 @@ pub fn import_cells(
     sample: &str,
     unit: f64,
     progress: &Progress,
-    notes: &mut crate::Notes,
+    report: &mut crate::Report,
 ) -> Result<Option<Affine>> {
     let meta = metadata(path).context("missing CosMx metadata")?;
+    report.input("expression", &meta, None);
     let header = table::header(&meta)?;
     let cols = ["fov", "cell_ID", "CenterX_global_px", "CenterY_global_px"].map(|key| table::find(&header, &[key]));
     let mut centers = HashMap::new();
@@ -141,8 +142,9 @@ pub fn import_cells(
             progress.report(tr("读取细胞表达矩阵", "Reading cell matrix"), n as f32 / total as f32)?;
         }
     }
+    report.removed("no_cell", "umi", skipped, None);
     ensure!(centers.is_empty(), "CosMx matrix missing {} cells", centers.len());
-    notes.push(format!(
+    report.push(format!(
         "{} {skipped}",
         tr("表达量按细胞中心显示。已略去无细胞归属的计数", "Counts shown at cell centers. Unassigned counts omitted:")
     ));

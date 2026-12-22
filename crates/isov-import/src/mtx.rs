@@ -13,7 +13,7 @@ use isov_core::lang::tr;
 use isov_core::{Affine, Builder, Capture, Geometry, Problem, Progress, SpotShape};
 
 use crate::table::open_text;
-use crate::{Notes, exists};
+use crate::{Report, exists};
 
 const QUANTUM_UM: f64 = 0.1;
 
@@ -122,7 +122,7 @@ pub fn layout(
     barcodes: impl Iterator<Item = std::io::Result<String>>,
     visium: bool,
     pitch_um: f64,
-    notes: &mut Notes,
+    report: &mut Report,
 ) -> Result<Layout> {
     // barcode 可能有上千万个，只保存哈希。
     let hasher = RandomState::new();
@@ -164,12 +164,13 @@ pub fn layout(
         ));
     }
     if matched < n as usize {
-        notes.push(format!("{} {}", tr("没有坐标的 barcode 已略去，数量", "barcodes without a position omitted:"), n as usize - matched));
+        report.removed("no_position", "barcodes", n as u64 - matched as u64, None);
+        report.push(format!("{} {}", tr("没有坐标的 barcode 已略去，数量", "barcodes without a position omitted:"), n as usize - matched));
     }
 
     let spacing = pitch(&points).context(tr("捕获点太少，无法确定间距", "too few spots to determine the spacing"))?;
     let um = pitch_um / spacing;
-    notes.push(format!(
+    report.push(format!(
         "{}: {pitch_um} µm = {spacing:.4} {} (1 {} = {um:.4} µm)",
         tr("捕获点间距", "spot spacing"),
         tr("坐标单位", "coordinate units"),
@@ -212,11 +213,14 @@ pub fn import(
     sample: &str,
     pitch_um: f64,
     progress: &Progress,
-    notes: &mut Notes,
+    report: &mut Report,
 ) -> Result<Option<Affine>> {
     let files = find(dir).context("matrix files")?;
+    for p in [&files.matrix, &files.features, &files.barcodes, &files.positions] {
+        report.input("expression", p, None);
+    }
     progress.report(tr("读取捕获点坐标", "Reading spot positions"), 0.0)?;
-    let layout = layout(&files.positions, lines(&files.barcodes)?, files.visium, pitch_um, notes)?;
+    let layout = layout(&files.positions, lines(&files.barcodes)?, files.visium, pitch_um, report)?;
     let mut b = Builder::new(out, "spot-matrix", sample, layout.geometry)?;
     layout.add_spots(&mut b)?;
     let Layout { grid, n, um, .. } = layout;
@@ -232,7 +236,7 @@ pub fn import(
     let mut text = open_text(&files.matrix)?;
     let mut line = String::new();
     let mut size: Option<[u64; 3]> = None;
-    let mut read = 0u64;
+    let (mut read, mut unplaced) = (0u64, 0u64);
     while { line.clear(); text.reader.read_line(&mut line)? > 0 } {
         if line.starts_with('%') || line.trim().is_empty() {
             continue;
@@ -269,12 +273,15 @@ pub fn import(
         let [x, y] = grid[spot - 1];
         if x != u32::MAX {
             b.push(gene - 1, x, y, count)?;
+        } else {
+            unplaced += count as u64;
         }
         read += 1;
         if read.is_multiple_of(1 << 20) {
             progress.report(tr("读取表达", "Reading expression"), text.fraction())?;
         }
     }
+    report.removed("no_position", "umi", unplaced, None);
     let expected = size.map_or(0, |s| s[2]);
     ensure!(read == expected, "{} {read} / {expected}", tr("矩阵不完整，只读到", "the matrix is truncated:"));
     b.finish(progress)?;

@@ -254,6 +254,9 @@ isov render --view isov-view.json -o view.png
 isov-viewer isov-view.json
 ```
 
+`isov info s.isov` also lists where the file comes from: the raw files, the parameters, and how much was filtered out.
+Use `isov validate s.isov` to check `.isov` files written by other programs against the specification.
+
 There are also `query` (expression records), `cells` (outlines and metadata), `genes` (find gene names) and `add` (add layers).
 The viewer takes the same `--markers`, `--colors`, `--cells`, `--overlay`, `--cells-style`, `--cells-color`, `--color-by` and `--rotate`.
 `isov render` does not draw single transcripts or the total expression of all genes; `notes` in the result says so when a view shows them.
@@ -318,7 +321,7 @@ This gives you `target/release/isov-viewer` and `target/release/isov`.
 <details>
 <summary><b>Tests, packaging and code layout</b></summary>
 
-Run the tests with `cargo test --release`. `tests/interop` generates files of every platform with independent Python libraries and compares each imported record with the ground truth.
+Run the tests with `cargo test --release`. `tests/interop` generates files of every platform with independent Python libraries and compares each imported record with the ground truth. `tests/interop/conformance.py` writes files, and many kinds of broken files, from the format specification alone to test `isov validate`.
 
 Packages are built by `scripts/package-macos.sh` (dmg) and `scripts/package-windows.sh` (zip, cross-compiled with zig on macOS or Linux).
 The head of each script lists the tools it needs and, for macOS, the environment variables for signing and notarization.
@@ -330,11 +333,17 @@ The head of each script lists the tools it needs and, for macOS, the environment
 | `crates/isov-cli`, `crates/isov-viewer` | Command line and viewer |
 | [docs/index.html](docs/index.html) | Documentation page: viewer, command line, format specification with Python examples |
 | [docs/FORMAT.md](docs/FORMAT.md) | Format specification (Chinese) |
+| [examples/format](examples/format) | Two small reference files for testing programs that read or write the format |
 | [docs/design/SCOPE.md](docs/design/SCOPE.md) | Scope, and what is deliberately left out (Chinese) |
 | [docs/design/conversation.md](docs/design/conversation.md) | The original design discussion, under the working name SEF (Chinese) |
 | [docs/paper/manuscript.docx](docs/paper/manuscript.docx) | Manuscript, generated from `manuscript.md` |
 
 </details>
+
+## License
+
+The code is under the [MIT License](LICENSE), and the [format specification](docs/index.html#format) is under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The data in `examples/atera` come from 10x Genomics and are used under CC BY 4.0; see the [notes](examples/atera/README.md).
 
 ---
 

@@ -74,5 +74,8 @@ jobs:
       - name: Build isov
         run: cargo build --release -p isov-cli
 
+      - name: Check isov validate with files written from the specification
+        run: uv run --with h5py,numpy tests/interop/conformance.py target/release/isov
+
       - name: Compare imports with the ground truth
         run: uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs,pillow tests/interop/check.py "$RUNNER_TEMP/interop" target/release/isov

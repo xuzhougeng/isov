@@ -5,7 +5,7 @@
 import gzip, io, json, subprocess, sys, tempfile
 from pathlib import Path
 
-import h5py, numpy as np, pandas as pd
+import h5py, numpy as np, pandas as pd, pyarrow.parquet as pq
 
 data = Path(sys.argv[1]); isov = sys.argv[2] if len(sys.argv) > 2 else "target/release/isov"
 cells = json.load(open(data / "cells.json"))
@@ -26,7 +26,7 @@ def morton_decode(c):
         return (v | v >> 8) & 0x0000FFFF
     return squash(c), squash(c >> 1)
 
-def read_h5py(path):
+def read_h5py(path, column="count"):
     parts = []
     with h5py.File(path) as f:
         T, u, o = int(f.attrs["tile_size"]), f.attrs["unit_um"], f.attrs["origin_um"]
@@ -34,9 +34,36 @@ def read_h5py(path):
             (r0, r1), (b0, b1) = f["genes/record_ptr"][g:g+2], f["genes/block_ptr"][g:g+2]
             tx, ty = morton_decode(np.repeat(f["blocks/tile"][b0:b1], f["blocks/n"][b0:b1]))
             pos = f["records/pos"][r0:r1].astype("u4")
-            parts.append(pd.DataFrame({"gene": name, "x": (tx * T + pos % T + .5) * u + o[0], "y": (ty * T + pos // T + .5) * u + o[1], "n": f["records/count"][r0:r1].astype(int)}))
+            parts.append(pd.DataFrame({"gene": name, "x": (tx * T + pos % T + .5) * u + o[0], "y": (ty * T + pos // T + .5) * u + o[1], "n": f[f"records/{column}"][r0:r1].astype(int)}))
         assert f["density/level_%d" % f["density"].attrs["base_level"]][:].sum() == f.attrs["total_count"]
     return pd.concat(parts)
+
+def check_origin(name, path, info):
+    """来历写进了文件：读了哪些文件、丢了多少、外显子计数是否保留。并且文件符合规范。"""
+    with h5py.File(path) as f:
+        assert f.attrs["version"] == "1.1"
+        step = json.loads(f["provenance/0"].asstr()[0])
+        assert (step["action"], info["provenance"]) == ("import", [step]) and str(data) not in json.dumps(step), step
+        for i in step["inputs"]:
+            assert i["bytes"] == next(data.rglob(i["file"])).stat().st_size, i
+        exon = f["records/exon"][:].astype(int) if "exon" in f["records"] else None
+        removed = {r["reason"]: r["n"] for r in step.get("removed", [])}
+        assert (exon is not None) == name.startswith("stereo") == (info["exon_umi"] is not None), name
+        if exon is not None:
+            want = pd.read_parquet(data / "stereo.exon.truth.parquet").query("n > 0")
+            assert (exon <= f["records/count"][:]).all() and exon.sum() == info["exon_umi"] == want.n.sum()
+            got = read_h5py(path, "exon").query("n > 0")
+            same(got, want, 0)
+        if name == "xenium":
+            total = pq.read_metadata(data / "xenium/transcripts.parquet").num_rows
+            assert removed == {"low_quality": total - info["total_umi"]} and step["parameters"]["min_qv"] == 20, step
+            assert step["columns_not_imported"] == ["transcript_id", "qv"], step
+        elif name == "bmk":
+            assert step["parameters"]["pitch_um"] == 3.5 and step["assumed"] == ["pitch_um"], step
+        else:
+            assert not removed and "assumed" not in step, step
+    v = call("validate", path)
+    assert v["valid"] and not v["errors"] and not v["warnings"] and v["checked"]["records"] == info["records"], v
 
 def capture_h5py(path):
     """按格式文档独立读取捕获点：中心坐标（微米）和状态。"""
@@ -107,6 +134,7 @@ for name, (args, truth, tol) in cases.items():
     got = pd.read_csv(io.StringIO(run("query", out, "--genes", ",".join(sorted(set(want.gene))), "--format", "tsv").stdout), sep="\t").set_axis(["gene", "x", "y", "n"], axis=1)
     same(got, want, tol); same(read_h5py(out), want, tol)
     check_capture(name, out, info["capture_spots"])
+    check_origin(name, out, info)
     msg = f"{name:11} ok  records={info['records']} umi={info['total_umi']}"
     if info["cells"]:
         c = call("cells", out, "--bbox", "0,0,600,600", "--limit", 99999)
@@ -133,6 +161,10 @@ def check_metadata(name, table, index_of):
     layer = info["cells"][0]
     assert [c["name"] for c in layer["metadata"]] == ["cell_type", "leiden", "pct_mito", "total_umis"], layer
     assert any("note" in n for n in info["notes"]), info["notes"]
+    # 追加也留下来历，而且同样只有文件名，没有路径。
+    step = info["provenance"][-1]
+    assert (step["action"], [i["file"] for i in step["inputs"]]) == ("add", [table]) and step["columns_not_imported"] == ["note"], step
+    assert str(data.resolve().parent) not in json.dumps(info["provenance"])
     truth = pd.read_parquet(data / "obs.truth.parquet")
     with h5py.File(path) as f:
         s = f["segmentations"][layer["name"]]

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Format version 1.1. Files from 0.2.0 still open, and 0.2.0 opens the new files.
+  - A file now says where it comes from: the raw files, the parameters, which of them are only defaults, and how much was left out and why. `isov info` lists it under `provenance`. File names are stored, full paths are not.
+  - Exon counts of Stereo-seq GEM and GEF files are kept in `/records/exon`. They used to be dropped without a note.
+- `isov validate FILE` checks a file against the format specification and reads every record.
+- `examples/format` holds two small reference files for programs that read or write the format.
+- The code is now under the MIT License, and the format specification under CC BY 4.0.
 - Saved views can be opened again. **Save view…** used to write a JSON file that nothing could read. Open it, drop it into the window, or pass it to `isov-viewer`. A view now also keeps marker set names, colors, hidden genes, the stain settings, boundary style, metadata coloring and assignment comparison. Views saved by 0.2.0 still open.
 - `isov render --view JSON` draws a saved view.
 - `isov render` can rotate (`--rotate`), color cells by metadata (`--color-by`) and draw a second outline (`--overlay`).

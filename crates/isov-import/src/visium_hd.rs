@@ -7,7 +7,7 @@ use rust_hdf5::H5File;
 use isov_core::lang::tr;
 use isov_core::{Affine, Builder, Capture, Geometry, Progress, SpotShape};
 
-use crate::{exists, table};
+use crate::{Report, exists, table};
 
 const BIN_UM: f64 = 2.0;
 const MATRICES: [&str; 2] = ["filtered_feature_bc_matrix.h5", "raw_feature_bc_matrix.h5"];
@@ -31,7 +31,7 @@ fn parse_barcode(b: &str) -> Option<(u32, u32)> {
     (parts.next()? == "002um").then_some((row, col))
 }
 
-pub fn import(dir: &Path, out: &Path, sample: &str, progress: &Progress) -> Result<Option<Affine>> {
+pub fn import(dir: &Path, out: &Path, sample: &str, progress: &Progress, report: &mut Report) -> Result<Option<Affine>> {
     let geometry = Geometry {
         unit_um: BIN_UM,
         origin_um: [0.0; 2],
@@ -39,7 +39,10 @@ pub fn import(dir: &Path, out: &Path, sample: &str, progress: &Progress) -> Resu
         spot_shape: SpotShape::Square,
         spot_um: BIN_UM,
     };
-    let file = H5File::options().best_effort_locking().open(exists(dir, &MATRICES).context("matrix")?)?;
+    let matrix = exists(dir, &MATRICES).context("matrix")?;
+    // 过滤后的矩阵只含组织内的方格，和原始矩阵不能混为一谈，所以要记下用的是哪个。
+    report.input("expression", &matrix, None);
+    let file = H5File::options().best_effort_locking().open(matrix)?;
     let mut b = Builder::new(out, "visium-hd", sample, geometry)?;
     let ids = file.dataset("matrix/features/id")?.read_strings()?;
     let names = file.dataset("matrix/features/name")?.read_strings()?;
@@ -74,7 +77,11 @@ pub fn import(dir: &Path, out: &Path, sample: &str, progress: &Progress) -> Resu
         at += m;
         progress.report(tr("读取表达", "Reading expression"), at as f32 / n as f32)?;
     }
-    let transform = positions(dir).map(|p| read_positions(&p, &mut b, progress)).transpose()?;
+    let positions = positions(dir);
+    if let Some(p) = &positions {
+        report.input("expression", p, None);
+    }
+    let transform = positions.map(|p| read_positions(&p, &mut b, progress)).transpose()?;
     b.finish(progress)?;
     Ok(transform)
 }

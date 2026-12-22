@@ -172,6 +172,8 @@ impl CaptureLayer {
 pub struct IsovFile {
     path: PathBuf,
     file: H5File,
+    /// 文件的格式版本，例如 `1.0`。
+    pub version: String,
     pub platform: String,
     pub sample: String,
     pub geometry: Geometry,
@@ -179,6 +181,8 @@ pub struct IsovFile {
     pub height: u32,
     pub n_records: u64,
     pub total_count: u64,
+    /// 其中落在外显子上的 UMI。`None` 表示原始数据没有给出，不是零。
+    pub exon_count: Option<u64>,
     pub genes: Vec<Gene>,
     pub images: Vec<ImageInfo>,
     pub segmentations: Vec<String>,
@@ -201,23 +205,11 @@ pub struct IsovFile {
 
 impl IsovFile {
     pub fn open(path: &Path) -> Result<Self> {
-        let context = || format!("{} {}", tr("无法打开", "cannot open"), path.display());
-        // 不加锁：文件常放在网络盘或移动硬盘上，那里的锁可能不可用。
-        if !path.exists() {
-            bail!(Problem::new("file_not_found", context(), tr("检查路径", "check the path")));
-        }
-        if path.is_dir() || !is_hdf5(path)? {
-            bail!(not_isov());
-        }
-        let file = H5File::options().best_effort_locking().open(path).with_context(context)?;
-        Self::from_h5(path, file).with_context(context)
+        Self::from_h5(path, open_h5(path)?).with_context(|| cannot_open(path))
     }
 
     fn from_h5(path: &Path, file: H5File) -> Result<Self> {
         let text = |k: &str| file.attr_string(k);
-        if !text("format").is_ok_and(|f| f == "iSOV") {
-            bail!(not_isov());
-        }
         let version = text("version")?;
         ensure!(
             version.split('.').next() == Some("1"),
@@ -331,6 +323,11 @@ impl IsovFile {
             .map(|l| Ok(file.dataset(&format!("density/level_{}", density_base + l))?))
             .collect::<Result<_>>()?;
 
+        let exon_count = if root.group("genes")?.dataset_names()?.iter().any(|d| d == "exon_total") {
+            Some(file.dataset("genes/exon_total")?.read_raw::<u64>()?.iter().sum())
+        } else {
+            None
+        };
         let pixel_transform = match root.attr("pixel_transform") {
             Ok(a) => Some(Affine(a.read_numeric_as::<f64>()?.try_into().ok().context("pixel_transform")?)),
             Err(_) => None,
@@ -339,12 +336,14 @@ impl IsovFile {
         Ok(Self {
             pixel_transform,
             capture,
+            version,
             platform: text("platform")?,
             sample: text("sample")?,
             width: int("width")? as u32,
             height: int("height")? as u32,
             n_records: int("n_records")?,
             total_count: int("total_count")?,
+            exon_count,
             pos: file.dataset("records/pos")?,
             count: file.dataset("records/count")?,
             block_tile: file.dataset("blocks/tile")?,
@@ -367,6 +366,11 @@ impl IsovFile {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// 这个文件是怎么来的：每次写入一条，从早到晚。1.0 的文件没有。
+    pub fn provenance(&self) -> Result<Vec<serde_json::Value>> {
+        crate::provenance::read(&self.file)
     }
 
     pub fn size_um(&self) -> [f64; 2] {
@@ -638,6 +642,27 @@ impl IsovFile {
         };
         Ok(flat.as_chunks::<2>().0.to_vec())
     }
+}
+
+fn cannot_open(path: &Path) -> String {
+    format!("{} {}", tr("无法打开", "cannot open"), path.display())
+}
+
+/// 打开 HDF5，并确认它自称是 iSOV。
+pub(crate) fn open_h5(path: &Path) -> Result<H5File> {
+    let context = || cannot_open(path);
+    // 不加锁：文件常放在网络盘或移动硬盘上，那里的锁可能不可用。
+    if !path.exists() {
+        bail!(Problem::new("file_not_found", context(), tr("检查路径", "check the path")));
+    }
+    if path.is_dir() || !is_hdf5(path)? {
+        bail!(not_isov());
+    }
+    let file = H5File::options().best_effort_locking().open(path).with_context(context)?;
+    if !file.attr_string("format").is_ok_and(|f| f == "iSOV") {
+        bail!(not_isov());
+    }
+    Ok(file)
 }
 
 fn not_isov() -> Problem {

@@ -20,5 +20,6 @@ mkdir -p "$stage/$name"
 cp target/$target/release/isov-viewer.exe "$stage/$name/isov-viewer.exe"
 cp target/$target/release/isov.exe "$stage/$name/isov.exe"
 cp scripts/windows/README.txt "$stage/$name/README.txt"
+cp LICENSE "$stage/$name/LICENSE.txt"
 (cd "$stage" && python3 -m zipfile -c "$root/dist/$name.zip" "$name")
 echo "dist/$name.zip"

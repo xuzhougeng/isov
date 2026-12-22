@@ -37,7 +37,8 @@ EMPTY AREAS
 TYPICAL SESSION
   isov info raw_data/                          what is this, and how do I import it?
   isov import raw_data/ -o s.isov --image dapi.tif --cells mask.tif
-  isov info s.isov                           extent, layers, gene count
+  isov info s.isov                           extent, layers, gene count, how the file was made
+  isov validate s.isov                       does it follow the format? for files written by other programs
   isov genes s.isov --search CD3             find gene names
   isov render s.isov --genes CD3D,TRAC,EPCAM --center 5200,3100 --size 80 -o roi.png
   isov query  s.isov --genes CD3D --bbox 5160,3060,5240,3140
@@ -69,6 +70,8 @@ struct Cli {
 enum Command {
     /// Describe an iSOV file, or identify raw platform data and print the import command
     Info { path: PathBuf },
+    /// Check an iSOV file against the format specification, reading every record. Exit code 3 if it is invalid
+    Validate { file: PathBuf },
     /// Convert raw platform data into one iSOV file
     Import(ImportArgs),
     /// Add stain images, cell boundaries or cell metadata to an existing iSOV file
@@ -285,6 +288,7 @@ fn run(cli: Cli) -> Result<()> {
     let progress = progress(cli.quiet);
     match cli.command {
         Command::Info { path } => emit(info(&path)?),
+        Command::Validate { file } => validate(&file, &progress),
         Command::Import(a) => {
             let ((images, cells), metadata) = (a.layers.layers(), a.layers.metadata());
             let mut job = Job::new(a.input, a.output.clone());
@@ -358,6 +362,21 @@ fn info(path: &Path) -> Result<Value> {
     Ok(v)
 }
 
+fn validate(path: &Path, progress: &Progress) -> Result<()> {
+    let report = isov_core::validate::validate(path, progress)?;
+    let mut v = json!({ "kind": "validation", "path": path, "valid": report.is_valid() });
+    v.as_object_mut().unwrap().extend(serde_json::to_value(&report)?.as_object().cloned().unwrap_or_default());
+    emit(v)?;
+    if !report.is_valid() {
+        bail!(Problem::new(
+            "invalid_file",
+            format!("{} does not follow the iSOV format: {} kinds of errors", path.display(), report.errors.len()),
+            "see `errors` on stdout; the format is described in docs/FORMAT.md",
+        ));
+    }
+    Ok(())
+}
+
 fn describe(path: &Path) -> Result<Value> {
     let f = IsovFile::open(path)?;
     let g = f.geometry;
@@ -385,6 +404,7 @@ fn describe(path: &Path) -> Result<Value> {
     Ok(json!({
         "kind": "isov",
         "path": path,
+        "format_version": f.version,
         "sample": f.sample,
         "platform": f.platform,
         "bbox_um": box_um.map(round),
@@ -392,10 +412,12 @@ fn describe(path: &Path) -> Result<Value> {
         "genes": f.genes.len(),
         "records": f.n_records,
         "total_umi": f.total_count,
+        "exon_umi": f.exon_count,
         "transcripts": f.transcripts.as_ref().map(|t| json!({"rows": t.count(), "columns": t.columns})),
         "capture_spots": f.capture.as_ref().map(|c| capture([c.in_tissue, c.outside_tissue, c.tissue_unknown])),
         "images": images,
         "cells": cells,
+        "provenance": f.provenance()?,
     }))
 }
 

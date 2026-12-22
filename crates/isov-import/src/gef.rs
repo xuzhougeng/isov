@@ -7,7 +7,8 @@ use rust_hdf5::{DatatypeMessage, H5Dataset, H5File, H5Type};
 use isov_core::lang::tr;
 use isov_core::{Affine, Builder, Polygon, Problem, Progress, SegmentationWriter};
 
-use crate::table::stereo_geometry;
+use crate::Report;
+use crate::table::{cap_exon, note_exon_excess, stereo_geometry};
 
 /// `cellBorder` 里表示“没有更多顶点”的填充值。
 const BORDER_PADDING: i16 = 32767;
@@ -102,12 +103,22 @@ fn read_raw(ds: &H5Dataset, size: usize, at: u64, n: u64) -> Result<Vec<u8>> {
     Ok(sized!(5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 24 28 32))
 }
 
-pub fn import(path: &Path, out: &Path, sample: &str, progress: &Progress) -> Result<Option<Affine>> {
+pub fn import(path: &Path, out: &Path, sample: &str, progress: &Progress, report: &mut Report) -> Result<Option<Affine>> {
     let file = open(path)?;
     let genes = file.dataset("geneExp/bin1/gene")?;
     let exp = file.dataset("geneExp/bin1/expression")?;
     let geometry = stereo_geometry();
     let mut b = Builder::new(out, "stereo-seq", sample, geometry)?;
+    // 与 expression 逐条对应的外显子 UMI 数。较早的 GEF 没有这个数据集。
+    let exon = match file.root_group().group("geneExp/bin1")?.dataset_names()?.iter().any(|n| n == "exon") {
+        true => Some(file.dataset("geneExp/bin1/exon")?),
+        false => None,
+    };
+    if let Some(e) = &exon {
+        ensure!(e.shape()? == exp.shape()?, "GEF: exon {:?} / expression {:?}", e.shape()?, exp.shape()?);
+        b = b.with_exon();
+    }
+    let mut excess = 0u64;
 
     let gl = Compound::of(&genes)?;
     let (id, offset, count) =
@@ -124,19 +135,25 @@ pub fn import(path: &Path, out: &Path, sample: &str, progress: &Progress) -> Res
     let total = exp.shape()?[0];
     const STEP: u64 = 1 << 20;
     // 基因按 offset 依次排列。按固定窗口读取，多个基因共用同一窗口，压缩块不会反复解压。
-    let mut window = (u64::MAX, Vec::new());
+    let mut window = (u64::MAX, Vec::new(), Vec::new());
     for (g, (start, n)) in ranges.into_iter().enumerate() {
         ensure!(start + n <= total, "GEF: gene {g} out of range");
         let mut at = start;
         while at < start + n {
             let first = at / STEP * STEP;
             if window.0 != first {
-                window = (first, read_raw(&exp, el.size, first, STEP.min(total - first))?);
+                let n = STEP.min(total - first);
+                let exons = exon.as_ref().map(|e| e.read_numeric_slice_as::<u32>(&[first], &[n])).transpose()?;
+                window = (first, read_raw(&exp, el.size, first, n)?, exons.unwrap_or_default());
             }
             let end = (start + n).min(first + STEP);
-            let bytes = (at - first) as usize * el.size..(end - first) as usize * el.size;
-            for rec in window.1[bytes].chunks_exact(el.size) {
-                b.push(g as u32, x.uint(rec)?, y.uint(rec)?, c.uint(rec)?)?;
+            for i in (at - first) as usize..(end - first) as usize {
+                let rec = &window.1[i * el.size..][..el.size];
+                let (x, y, n) = (x.uint(rec)?, y.uint(rec)?, c.uint(rec)?);
+                match window.2.get(i) {
+                    Some(&e) => b.push_exon(g as u32, x, y, n, cap_exon(e, n, &mut excess))?,
+                    None => b.push(g as u32, x, y, n)?,
+                }
             }
             at = end;
         }
@@ -144,6 +161,7 @@ pub fn import(path: &Path, out: &Path, sample: &str, progress: &Progress) -> Res
             progress.report(tr("读取表达", "Reading expression"), at as f32 / total as f32)?;
         }
     }
+    note_exon_excess(excess, report);
     b.finish(progress)?;
     Ok(Some(Affine::scale_offset(geometry.unit_um, geometry.origin_um)))
 }

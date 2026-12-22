@@ -13,12 +13,13 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use isov_core::lang::tr;
 use isov_core::{Affine, Builder, Geometry, Polygon, Problem, Progress, SegmentationWriter, SpotShape};
 
-use crate::{Genes, Notes};
+use crate::{Genes, Report};
 
 const GENE: &[&str] = &["feature_name", "gene", "geneName", "gene_name", "target", "geneID", "gene_id"];
 const X: &[&str] = &["x_location", "global_x", "x_global_px", "x"];
 const Y: &[&str] = &["y_location", "global_y", "y_global_px", "y"];
 const COUNT: &[&str] = &["MIDCount", "MIDCounts", "UMICount", "count", "counts"];
+const EXON: &[&str] = &["ExonCount", "ExonCounts"];
 const QV: &[&str] = &["qv"];
 const CELL: &[&str] = &["cell_id", "cellID", "cell", "label_id", "EntityID"];
 const VX: &[&str] = &["vertex_x", "x"];
@@ -298,8 +299,24 @@ pub(crate) fn stereo_geometry() -> Geometry {
     Geometry { unit_um: 0.5, origin_um: [0.0; 2], tile_size: 256, spot_shape: SpotShape::Square, spot_um: 0.5 }
 }
 
+/// 外显子 UMI 是全部 UMI 的一部分，不可能更多。个别记录矛盾时以 UMI 数为准，并计入 `excess`。
+pub(crate) fn cap_exon(exon: u32, count: u32, excess: &mut u64) -> u32 {
+    *excess += exon.saturating_sub(count) as u64;
+    exon.min(count)
+}
+
+pub(crate) fn note_exon_excess(excess: u64, report: &mut Report) {
+    if excess > 0 {
+        report.removed("exon_exceeds_count", "exon_umi", excess, None);
+        report.push(format!(
+            "{} {excess}",
+            tr("外显子计数超过总计数的部分已略去，数量", "exon counts above the total count of their record omitted:")
+        ));
+    }
+}
+
 /// GEM：`geneID [geneName] x y MIDCount ...`，坐标是 DNB 编号。
-pub fn import_gem(path: &Path, out: &Path, sample: &str, progress: &Progress, notes: &mut Notes) -> Result<Option<Affine>> {
+pub fn import_gem(path: &Path, out: &Path, sample: &str, progress: &Progress, report: &mut Report) -> Result<Option<Affine>> {
     for line in open_text(path)?.reader.lines().take(50) {
         let line = line?;
         if !line.starts_with('#') {
@@ -309,7 +326,8 @@ pub fn import_gem(path: &Path, out: &Path, sample: &str, progress: &Progress, no
             && matches!(k.trim(), "OffsetX" | "OffsetY")
             && v.trim() != "0"
         {
-            notes.push(format!(
+            report.parameter(&format!("gem_{}", k.trim()), v.trim());
+            report.push(format!(
                 "{} {}",
                 line.trim(),
                 tr(
@@ -324,9 +342,16 @@ pub fn import_gem(path: &Path, out: &Path, sample: &str, progress: &Progress, no
     let name = find(&d.header, &["geneName", "gene_name"]).unwrap_or(id);
     let (x, y) = (require(&d.header, &["x"])?, require(&d.header, &["y"])?);
     let count = require(&d.header, COUNT)?;
+    let exon = find(&d.header, EXON);
+    let used = [Some(id), Some(name), Some(x), Some(y), Some(count), exon];
+    report.columns_not_imported(d.header.iter().enumerate().filter(|(i, _)| !used.contains(&Some(*i))).map(|(_, h)| h));
 
     let geometry = stereo_geometry();
     let mut b = Builder::new(out, "stereo-seq", sample, geometry)?;
+    if exon.is_some() {
+        b = b.with_exon();
+    }
+    let mut excess = 0u64;
     let mut genes = Genes::default();
     let mut rec = csv::ByteRecord::new();
     let mut n = 0u64;
@@ -334,7 +359,11 @@ pub fn import_gem(path: &Path, out: &Path, sample: &str, progress: &Progress, no
         let mut row = || -> Result<()> {
             let key = rec.get(id).context(tr("列数不足", "too few columns"))?;
             let g = genes.get(&mut b, key, || String::from_utf8_lossy(rec.get(name).unwrap_or(key)).into_owned());
-            b.push(g, parse_u32(rec.get(x))?, parse_u32(rec.get(y))?, parse_u32(rec.get(count))?)
+            let (x, y, n) = (parse_u32(rec.get(x))?, parse_u32(rec.get(y))?, parse_u32(rec.get(count))?);
+            match exon {
+                Some(e) => b.push_exon(g, x, y, n, cap_exon(parse_u32(rec.get(e))?, n, &mut excess)),
+                None => b.push(g, x, y, n),
+            }
         };
         row().with_context(|| format!("{} {}", tr("数据行", "data row"), n + 1))?;
         n += 1;
@@ -342,6 +371,7 @@ pub fn import_gem(path: &Path, out: &Path, sample: &str, progress: &Progress, no
             progress.report(tr("读取表达", "Reading expression"), fraction(&d.read, d.size))?;
         }
     }
+    note_exon_excess(excess, report);
     b.finish(progress)?;
     Ok(Some(Affine::scale_offset(geometry.unit_um, geometry.origin_um)))
 }
@@ -360,10 +390,19 @@ pub fn import_transcripts(
     unit_um: f64,
     review: bool,
     progress: &Progress,
-    notes: &mut Notes,
+    report: &mut Report,
 ) -> Result<Option<Affine>> {
     let h = header(path)?;
     let cols = [Some(require(&h, GENE)?), Some(require(&h, X)?), Some(require(&h, Y)?), find(&h, COUNT), find(&h, QV)];
+    if cols[4].is_some() {
+        report.parameter("min_qv", MIN_QV);
+    }
+    // 单分子表的列比表达需要的多：z、细胞归属等只在逐分子检查时保留。
+    let id = find(&h, &["transcript_id", "molecule_id"]);
+    report.columns_not_imported(h.iter().enumerate().filter(|(i, name)| {
+        let kept = review && (Some(*i) == id || review_column(name));
+        !kept && !cols[..4].contains(&Some(*i))
+    }).map(|(_, name)| name));
     let keep = |c: &[Cell]| -> Result<bool> { Ok(matches!(c[4], Cell::Missing) || c[4].num()? >= MIN_QV) };
 
     // 坐标可能为负，先扫一遍确定原点。
@@ -393,7 +432,6 @@ pub fn import_transcripts(
     };
     let mut b = Builder::new(out, "transcripts", sample, geometry)?;
     let mut cols = cols.to_vec();
-    let id = find(&h, &["transcript_id", "molecule_id"]);
     let mut writer = if review {
         let mut names = vec![id.map_or_else(|| "source_row".to_owned(), |i| h[i].clone())];
         cols.push(id);
@@ -441,8 +479,9 @@ pub fn import_transcripts(
         },
         |f| progress.report(tr("读取表达", "Reading expression"), f),
     )?;
+    report.removed("low_quality", "transcripts", dropped, None);
     if dropped > 0 {
-        notes.push(format!("{} {dropped}", tr("已略去 QV < 20 的低质量转录本，数量", "transcripts with QV < 20 omitted:")));
+        report.push(format!("{} {dropped}", tr("已略去 QV < 20 的低质量转录本，数量", "transcripts with QV < 20 omitted:")));
     }
     b.finish(progress)?;
     if let Some(w) = writer {

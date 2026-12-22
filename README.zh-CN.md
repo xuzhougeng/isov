@@ -44,7 +44,7 @@ iSOV 只做这一件事：把证据快速、如实地摆在一起，由你来判
 - **不挑平台。** 导入一次，得到一个 `.isov` 文件，之后的操作完全一样。
 - **不用写代码。** 下载、打开、把文件拖进窗口。不需要 Python 或 Conda。
 - **如实显示。** 2 µm 的方格就画成 2 µm 的方格；合并显示时，屏幕上会写明。
-- **不锁数据。** `.isov` 是标准 HDF5，用 `h5py` 就能读，[规范](docs/FORMAT.md)里有现成代码。
+- **不锁数据。** `.isov` 是标准 HDF5，用 `h5py` 就能读，[规范](docs/FORMAT.md)里有现成代码。文件里记着自己的来历和被过滤掉的数量。
 
 ## 两分钟上手
 
@@ -239,6 +239,9 @@ isov render --view isov-view.json -o view.png
 isov-viewer isov-view.json
 ```
 
+`isov info s.isov` 会列出文件的来历：由哪些原始文件、用什么参数导入，过滤掉了多少记录。
+其他软件写出的 `.isov` 可以用 `isov validate s.isov` 核对是否符合规范。
+
 还有 `query`（表达记录）、`cells`（轮廓和 metadata）、`genes`（查基因名）、`add`（追加图层）。
 界面接受同样的 `--markers`、`--colors`、`--cells`、`--overlay`、`--cells-style`、`--cells-color`、`--color-by` 和 `--rotate`。
 `isov render` 不画单个转录本，也不画全部基因的总表达；视野里有这些内容时，结果的 `notes` 会说明。
@@ -301,7 +304,8 @@ cargo build --release
 <details>
 <summary><b>测试、打包与代码结构</b></summary>
 
-测试用 `cargo test --release`。`tests/interop` 用独立的 Python 库生成各平台文件，导入后与真值逐条比较。
+测试用 `cargo test --release`。`tests/interop` 用独立的 Python 库生成各平台文件，导入后与真值逐条比较；
+`tests/interop/conformance.py` 只按格式规范写出文件和各种错误，检查 `isov validate`。
 
 安装包用 `scripts/package-macos.sh`（dmg）和 `scripts/package-windows.sh`（在 macOS 或 Linux 上用 zig 交叉编译出 zip）生成。
 脚本开头写明了各自需要的工具，以及 macOS 正式签名和公证要设置的环境变量。
@@ -313,11 +317,17 @@ cargo build --release
 | `crates/isov-cli`、`crates/isov-viewer` | 命令行和界面 |
 | [docs/index.html](docs/index.html) | 英文文档页：界面、命令行和格式规范 |
 | [docs/FORMAT.md](docs/FORMAT.md) | 格式规范，附 Python 读取示例 |
+| [examples/format](examples/format) | 两个标准样例文件，供开发读写程序时测试 |
 | [docs/design/SCOPE.md](docs/design/SCOPE.md) | 功能范围，以及明确不做什么 |
 | [docs/design/conversation.md](docs/design/conversation.md) | 设计讨论原文（当时的工作名称是 SEF） |
 | [docs/paper/manuscript.docx](docs/paper/manuscript.docx) | 文章手稿，由 `manuscript.md` 生成 |
 
 </details>
+
+## 许可证
+
+代码采用 [MIT 许可证](LICENSE)，[格式规范](docs/FORMAT.md)采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.zh-hans)。
+`examples/atera` 的数据来自 10x Genomics，按 CC BY 4.0 使用，见[说明](examples/atera/README.md)。
 
 ---
 
