@@ -13,7 +13,7 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use isov_core::lang::tr;
 use isov_core::{Affine, Builder, Geometry, Polygon, Problem, Progress, SegmentationWriter, SpotShape};
 
-use crate::{Genes, Report};
+use crate::{Genes, Report, h5ad};
 
 const GENE: &[&str] = &["feature_name", "gene", "geneName", "gene_name", "target", "geneID", "gene_id"];
 const X: &[&str] = &["x_location", "global_x", "x_global_px", "x"];
@@ -183,6 +183,9 @@ pub fn rows(
     if is_parquet(path) {
         return parquet_rows(path, columns, each, tick);
     }
+    if h5ad::is_h5ad(path) {
+        return h5ad::rows(path, columns, each, tick);
+    }
     let mut d = open_delimited(path)?;
     let mut rec = csv::ByteRecord::new();
     let mut n = 0u64;
@@ -275,7 +278,13 @@ fn parquet_rows(
 }
 
 pub fn header(path: &Path) -> Result<Vec<String>> {
-    if is_parquet(path) { parquet_columns(path) } else { Ok(open_delimited(path)?.header) }
+    if is_parquet(path) {
+        parquet_columns(path)
+    } else if h5ad::is_h5ad(path) {
+        h5ad::header(path)
+    } else {
+        Ok(open_delimited(path)?.header)
+    }
 }
 
 pub(crate) fn parse_u32(b: Option<&[u8]>) -> Result<u32> {

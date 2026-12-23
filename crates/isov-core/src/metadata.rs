@@ -115,7 +115,8 @@ impl ColumnBuilder {
         }
     }
 
-    fn category(self) -> Option<Values> {
+    /// 按分类处理，用于来源已经声明是分类的列。
+    pub fn category(self) -> Option<Values> {
         let mut labels: Vec<(String, u16)> = self.labels?.into_iter().collect();
         if labels.is_empty() {
             return None;

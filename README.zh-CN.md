@@ -108,7 +108,7 @@ uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs tests/interop
 |---|---|
 | 染色图 | TIFF（第一页）、PNG、JPEG。JPEG 2000 压缩的 TIFF（压缩标记 34712）支持 8 位和 16 位灰度 |
 | 细胞边界 | 标签或二值 mask、GeoJSON、cellbin GEF、顶点表，可以同时放几套。Cellpose、StarDist 等导出的 TIFF 或 PNG 标签图可以直接用 |
-| 细胞 metadata | csv、tsv（可 gzip）、parquet，每行一个细胞。scanpy 的 `adata.obs.to_csv("obs.csv")` 可以直接用 |
+| 细胞 metadata | csv、tsv（可 gzip）、parquet，每行一个细胞；或 AnnData 的 `.h5ad`，读其中的 `obs`。scanpy 的 `adata.obs.to_csv("obs.csv")` 可以直接用 |
 
 运行 `isov info 路径` 查看推荐导入命令和尺度提示。MERFISH 的边界和 metadata 一起导入时，所有 Z 层都会匹配。向现有文件追加 metadata 时，可用 `--metadata-layer "Cells Z3"` 指定某一层（假设原边界集名为 `Cells`）。
 
@@ -248,6 +248,27 @@ isov-viewer isov-view.json
 
 Windows 的 zip 里带有 `isov.exe`；macOS 的安装镜像里没有 `isov`，需要从源码构建。
 
+## 与 SpatialData、AnnData 互转
+
+[Python 包](python/README.md)可以读 `.isov`，也可以与 [SpatialData](https://spatialdata.scverse.org) 互转：
+
+```python
+import isov
+isov.to_spatialdata("s.isov").write("s.zarr")
+isov.from_spatialdata("s.zarr", "s.isov")                          # 上一行写出的
+isov.from_spatialdata("xenium.zarr", "x.isov", um_per_unit=0.2125)  # 别处得到的，要说明坐标单位是多少微米
+```
+
+表达、图像、边界和 metadata 都会带过去，会丢什么见[说明](python/README.md#what-is-lost)。
+
+在 scanpy 里注释好的细胞类型，直接把 `.h5ad` 加进来就能叠在图上看，不需要 Python：
+
+```bash
+isov add s.isov --metadata annotated.h5ad
+```
+
+只有每个细胞计数的 `.h5ad` 不能单独变成 `.isov`，因为里面没有原始表达位置。
+
 ## 性能
 
 真实数据的比较结果和同类工具能力表见 [benchmark 报告](docs/paper/benchmark.md)。
@@ -314,6 +335,7 @@ cargo build --release
 |---|---|
 | `crates/isov-core` | 格式的读写 |
 | `crates/isov-import` | 各平台数据的导入 |
+| [`python`](python/README.md) | Python 包：读取，与 SpatialData 互转 |
 | `crates/isov-cli`、`crates/isov-viewer` | 命令行和界面 |
 | [docs/index.html](docs/index.html) | 英文文档页：界面、命令行和格式规范 |
 | [docs/FORMAT.md](docs/FORMAT.md) | 格式规范，附 Python 读取示例 |

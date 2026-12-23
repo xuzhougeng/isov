@@ -11,7 +11,7 @@ use isov_core::{Cancelled, Problem, Progress};
 use isov_import::{Detected, Job, Layer, Metadata, Notes, Placement};
 
 const IMAGES: &[&str] = &["tif", "tiff", "png", "jpg", "jpeg"];
-const TABLES: &[&str] = &["csv", "tsv", "txt", "gz", "parquet"];
+const TABLES: &[&str] = &["csv", "tsv", "txt", "gz", "parquet", "h5ad"];
 const CELLS: &[&str] = &["tif", "tiff", "png", "geojson", "json", "gef", "csv", "parquet", "gz", "zip"];
 
 enum Target {

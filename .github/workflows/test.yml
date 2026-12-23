@@ -43,6 +43,20 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+
+      - name: Test the Python package
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          ISOV_BIN: target/debug/isov
+        run: |
+          cargo build -p isov-cli
+          uv run --with "./python[spatialdata]" --with pytest,tifffile pytest python/tests
+
   interop:
     name: Compare with Python libraries
     runs-on: ubuntu-latest
@@ -77,5 +91,17 @@ jobs:
       - name: Check isov validate with files written from the specification
         run: uv run --with h5py,numpy tests/interop/conformance.py target/release/isov
 
+      - name: Read cell metadata from AnnData files
+        run: |
+          uv run --with anndata,h5py tests/interop/h5ad.py target/release/isov
+          uv run --python 3.10 --with "anndata==0.8.0,h5py,numpy<1.24,pandas<2" tests/interop/h5ad.py target/release/isov
+
       - name: Compare imports with the ground truth
         run: uv run --with h5py,numpy,pandas,pyarrow,tifffile,scipy,imagecodecs,pillow tests/interop/check.py "$RUNNER_TEMP/interop" target/release/isov
+
+      # Real imports of every platform, converted to SpatialData and back.
+      - name: Test the Python package
+        run: |
+          export ISOV_FILES=$(ls "$RUNNER_TEMP"/interop/*.isov | paste -sd:)
+          uv run --with "./python[spatialdata]" --with pytest,tifffile pytest python/tests
+          uv run --python 3.11 --exclude-newer 2025-05-15 --with "./python[spatialdata]" --with "spatialdata==0.4.0,setuptools<80,pytest,tifffile" pytest python/tests

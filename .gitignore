@@ -3,3 +3,5 @@ target/
 *.isov
 !examples/format/*.isov
 dist/
+__pycache__/
+*.egg-info/

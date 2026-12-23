@@ -45,6 +45,7 @@ TYPICAL SESSION
   isov cells  s.isov --bbox 5160,3060,5240,3140 --vertices
   isov render s.isov --markers 'T cell:CD3D,CD3E,TRAC' --markers 'Epithelium:EPCAM,KRT8' -o sets.png
   isov add s.isov --metadata obs.csv         cell types, clusters, total UMIs, ... by cell_id
+  isov add s.isov --metadata annotated.h5ad  the same from the obs table of an AnnData file
   isov add s.isov --cells Cellpose=a/mask.tif --cells StarDist=b/mask.tif
                                              boundaries of several programs, each a named layer
   isov render s.isov --cells StarDist --cells-style both --cells-color '#FFFF00' -o cells.png
@@ -108,7 +109,8 @@ struct LayerArgs {
     /// Position of the top-left pixel; requires --um-per-px
     #[arg(long, value_name = "X,Y", value_parser = numbers::<2>, requires = "um_per_px", allow_hyphen_values = true)]
     offset_um: Option<[f64; 2]>,
-    /// One row per cell (csv, tsv, parquet) with a cell_id column; repeatable. Columns become
+    /// One row per cell (csv, tsv, parquet) with a cell_id column, or an AnnData .h5ad file, of which
+    /// obs is read; repeatable. Columns become
     /// continuous or categorical metadata; a column of the same name is replaced
     #[arg(long = "metadata", value_name = "PATH")]
     metadata: Vec<PathBuf>,

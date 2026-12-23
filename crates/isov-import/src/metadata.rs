@@ -1,5 +1,5 @@
 //! 细胞 metadata 表：一行一个细胞，按细胞编号对到边界图层上。
-//! 支持 csv / tsv（可 gzip）和 parquet，例如 scanpy 的 `adata.obs.to_csv()`。
+//! 支持 csv / tsv（可 gzip）、parquet 和 AnnData 的 `.h5ad`（读其中的 `/obs`）。
 
 use std::path::Path;
 
@@ -9,8 +9,7 @@ use isov_core::metadata::{self, ColumnBuilder};
 use isov_core::{Problem, Progress};
 use rust_hdf5::H5File;
 
-use crate::Report;
-use crate::table;
+use crate::{Report, h5ad, table};
 
 pub(crate) const ID: &[&str] = &[
     "cell_id", "cellID", "cell", "label_id", "EntityID", "barcode", "barcodes", "__index_level_0__", "index", "Unnamed: 0",
@@ -28,7 +27,7 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, repo
     let stage = tr("读取细胞 metadata", "Reading cell metadata");
     let header = table::header(path)?;
     // R 和 pandas 写出的行名列没有列名。
-    let id = match table::find(&header, ID).or_else(|| header.iter().position(String::is_empty)) {
+    let mut id = match table::find(&header, ID).or_else(|| header.iter().position(String::is_empty)) {
         Some(i) => i,
         None => bail!(Problem::new(
             "missing_column",
@@ -43,15 +42,6 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, repo
     let ids = metadata::cell_ids(file, layer)?;
     let layer_attrs = file.root_group().group(&format!("segmentations/{layer}"))?.attr_names()?;
     let fov = table::find(&header, &["fov"]).filter(|_| layer_attrs.iter().any(|key| key == "fov_local_ids"));
-    let columns: Vec<usize> = (0..header.len()).filter(|&i| i != id && Some(i) != fov && !header[i].is_empty()).collect();
-    if columns.is_empty() {
-        bail!(Problem::new(
-            "missing_column",
-            tr("除了细胞编号没有别的列", "the table has no column besides the cell id"),
-            tr("表里至少要有一列 metadata", "add at least one metadata column"),
-        ));
-    }
-
     let mut order: Vec<u32> = (0..ids.len() as u32).collect();
     order.sort_by(|&a, &b| ids[a as usize].cmp(&ids[b as usize]));
     // 一个编号可能对应几块轮廓，每块都要着色。
@@ -60,6 +50,27 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, repo
         let n = order[lo..].partition_point(|&i| ids[i as usize] == id);
         &order[lo..lo + n]
     };
+
+    // AnnData 总有 obs_names，另外还可能有 cell_id 一类的列。两者都可能是边界的编号，用对得上的那个。
+    let categorical = if h5ad::is_h5ad(path) { h5ad::categorical(path)? } else { vec![false; header.len()] };
+    if h5ad::is_h5ad(path) && !header[id].is_empty() && fov.is_none() {
+        let mut hits = 0u64;
+        table::rows(path, &[Some(id)], |c| {
+            hits += c[0].text()?.is_some_and(|key| !find(key.trim()).is_empty()) as u64;
+            Ok(())
+        }, |_| Ok(()))?;
+        if hits == 0 {
+            id = header.iter().position(String::is_empty).unwrap_or(id);
+        }
+    }
+    let columns: Vec<usize> = (0..header.len()).filter(|&i| i != id && Some(i) != fov && !header[i].is_empty()).collect();
+    if columns.is_empty() {
+        bail!(Problem::new(
+            "missing_column",
+            tr("除了细胞编号没有别的列", "the table has no column besides the cell id"),
+            tr("表里至少要有一列 metadata", "add at least one metadata column"),
+        ));
+    }
 
     let per_pass = PER_PASS - usize::from(fov.is_some());
     let passes = columns.len().div_ceil(per_pass);
@@ -138,7 +149,7 @@ pub fn import(file: &H5File, path: &Path, layer: &str, progress: &Progress, repo
         }
         let mut done = Vec::new();
         for (&i, b) in part.iter().zip(builders) {
-            match b.finish() {
+            match if categorical[i] { b.category() } else { b.finish() } {
                 Some(v) => done.push((header[i].clone(), v)),
                 None => skipped.push(header[i].as_str()),
             }

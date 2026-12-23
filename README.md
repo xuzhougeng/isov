@@ -109,7 +109,7 @@ The viewer preselects registered Stereo-seq ssDNA, Xenium focus images and Visiu
 |---|---|
 | Stain image | TIFF (first page), PNG, JPEG. JPEG 2000 TIFF (compression 34712) supports 8- and 16-bit grayscale |
 | Cell boundaries | Label or binary mask, GeoJSON, cellbin GEF, vertex table; a file can hold several sets. Label TIFFs or PNGs exported from Cellpose, StarDist and similar tools work directly |
-| Cell metadata | csv, tsv (optionally gzipped) or parquet, one row per cell. `adata.obs.to_csv("obs.csv")` from scanpy works directly |
+| Cell metadata | csv, tsv (optionally gzipped) or parquet, one row per cell, or the `obs` of an AnnData `.h5ad` file. `adata.obs.to_csv("obs.csv")` from scanpy works directly |
 
 Run `isov info PATH` for the suggested import command and any scale warnings. For MERFISH, add boundaries and metadata together to label every plane. For an existing file, specify a plane with `--metadata-layer "Cells Z3"` if the boundary set was named `Cells`.
 
@@ -263,6 +263,27 @@ The viewer takes the same `--markers`, `--colors`, `--cells`, `--overlay`, `--ce
 
 The Windows zip includes `isov.exe`. The macOS disk image does not include `isov`; build it from source.
 
+## SpatialData and AnnData
+
+The [Python package](python/README.md) reads `.isov` files and converts them to and from [SpatialData](https://spatialdata.scverse.org):
+
+```python
+import isov
+isov.to_spatialdata("s.isov").write("s.zarr")
+isov.from_spatialdata("s.zarr", "s.isov")                          # made by the line above
+isov.from_spatialdata("xenium.zarr", "x.isov", um_per_unit=0.2125)  # from elsewhere: say how many µm a unit is
+```
+
+Expression, images, boundaries and metadata are converted; the package lists [what is lost](python/README.md#what-is-lost).
+
+To see cell types annotated in scanpy on top of the raw expression, add the `.h5ad` file. This needs no Python:
+
+```bash
+isov add s.isov --metadata annotated.h5ad
+```
+
+A `.h5ad` file with counts per cell cannot become an `.isov` file on its own, because it does not hold the original positions.
+
 ## Performance
 
 The real-data comparison and capability matrix are in the [benchmark report](docs/paper/benchmark.md).
@@ -330,6 +351,7 @@ The head of each script lists the tools it needs and, for macOS, the environment
 |---|---|
 | `crates/isov-core` | Reading and writing the format |
 | `crates/isov-import` | Importing platform data |
+| [`python`](python/README.md) | Python package: reading, and conversion to and from SpatialData |
 | `crates/isov-cli`, `crates/isov-viewer` | Command line and viewer |
 | [docs/index.html](docs/index.html) | Documentation page: viewer, command line, format specification with Python examples |
 | [docs/FORMAT.md](docs/FORMAT.md) | Format specification (Chinese) |
